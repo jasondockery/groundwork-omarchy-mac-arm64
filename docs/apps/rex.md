@@ -30,7 +30,7 @@ Checked 2026-12-06 against Omarchy `quattro` and the aarch64 edge feed:
 ## Doctor
 
 - `groundwork-doctor` calls `scripts/groundwork-rex.py` (`report()`) unless `--without-rex` is saved in `omarchy.json`.
-- It checks `rex` (`rex --version`), `little-arms`, `~/.config/rex/init.lua`, and—when `systemctl --user` is active—that `rex.socket` or `rex.service` is enabled.
+- It checks `rex` (`rex version`), `little-arms`, `~/.config/rex/init.lua`, and—when `systemctl --user` is active—that `rex.socket` or `rex.service` is enabled.
 
 ## What setup must not do
 

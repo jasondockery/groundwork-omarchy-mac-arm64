@@ -670,7 +670,7 @@ elif name == 'omarchy-pkg-add-curated':
         sys.exit(0)
     sys.exit(1)
 elif name == 'rex':
-    if args == ['--version']:
+    if args == ['version']:
         print(os.environ.get('FIXTURE_REX_VERSION', 'rex 0.1.0'))
         sys.exit(0)
     if args == ['server', 'install']:

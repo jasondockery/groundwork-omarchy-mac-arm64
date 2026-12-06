@@ -38,7 +38,7 @@ class RexHelperTests(unittest.TestCase):
         return path
 
     def seed_healthy(self, *, systemd_user=True, service_enabled=True):
-        self.stub('rex', '#!/bin/sh\nif [ "$1" = --version ]; then echo "rex 0.1.0"; exit 0; fi\nexit 0\n')
+        self.stub('rex', '#!/bin/sh\nif [ "$1" = version ]; then echo "rex 0.1.0"; exit 0; fi\nexit 0\n')
         self.stub('little-arms', '#!/bin/sh\nexit 0\n')
         if systemd_user:
             enabled = '0' if service_enabled else '1'
@@ -132,7 +132,7 @@ class RexHelperTests(unittest.TestCase):
         self.seed_healthy(systemd_user=False)
         self.stub('rex', '#!/bin/sh\nexit 1\n')
         problems, _ = rex_mod.report(self.env)
-        self.assertTrue(any('rex --version' in line for line in problems))
+        self.assertTrue(any('rex version' in line for line in problems))
 
 
 if __name__ == '__main__':

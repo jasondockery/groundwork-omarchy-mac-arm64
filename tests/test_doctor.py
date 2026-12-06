@@ -41,7 +41,7 @@ class HostToolsTests(unittest.TestCase):
         for name in TOOLS:
             self.stub(name, PROCPS_PS if name == 'ps' else '#!/bin/sh\nexit 0\n')
         self.stub('agy', '#!/bin/sh\nif [ "$1" = --version ]; then echo 1.5.12; exit 0; fi\nexit 0\n')
-        self.stub('rex', '#!/bin/sh\nif [ "$1" = --version ]; then echo "rex 0.1.0"; exit 0; fi\nexit 0\n')
+        self.stub('rex', '#!/bin/sh\nif [ "$1" = version ]; then echo "rex 0.1.0"; exit 0; fi\nexit 0\n')
         self.stub('little-arms', '#!/bin/sh\nexit 0\n')
         home = self.root / 'home'
         home.mkdir()
