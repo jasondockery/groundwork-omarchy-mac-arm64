@@ -199,6 +199,31 @@
         "checked": "2026-11-11",
         "recheck": "2026-12-11"
       }
+    },
+    {
+      "id": "rex",
+      "name": "Rex",
+      "doc": "docs/apps/rex.md",
+      "groundwork_method": "Superlogical's Omarchy-aware install.sh (https://pkgs.superlogical.com/rex/install.sh) plus rex server install, omarchy pkg add little-arms, and non-destructive ~/.config/rex/init.lua seeding (issue 164)",
+      "probe": {
+        "command": "rex"
+      },
+      "candidates": [
+        {
+          "package": "rex",
+          "repo": "omarchy"
+        }
+      ],
+      "installer_keywords": [
+        "rex"
+      ],
+      "offer": "Omarchy now ships rex directly in the omarchy repo. Review whether to switch from Superlogical's pacman repo in docs/apps/rex.md.",
+      "self_install": {
+        "needed": true,
+        "evidence": "pacman -Si rex found no package in omarchy, core, extra, alarm, or asahi-alarm on 2026-12-06, and no omarchy-install-* command covers rex. Superlogical's official install.sh detects Omarchy, adds the Superlogical pacman repo without upgrading other packages, and installs rex so omarchy update keeps it current. Omarchy's repo already ships omarchy/little-arms (0.1.2-1 on aarch64), which Groundwork installs with omarchy pkg add little-arms.",
+        "checked": "2026-12-06",
+        "recheck": "2027-01-06"
+      }
     }
   ],
   "not_watched": {
@@ -213,6 +238,7 @@
     "lsof": "omarchy pkg add lsof, a default host tool (decision 0021).",
     "tailscale": "Omarchy's omarchy-install-service-tailscale helpers (decision 0025). Setup calls those helpers and leaves tailscale up for you.",
     "antigravity": "omarchy-install-ai-cli agy (package antigravity-cli) and the antigravity desktop package, installed without launching it (issue 162). Setup checks both with decision 0018's LOAD rule and pins T3 Code's Antigravity binaryPath at the pacman-owned agy.",
+    "little-arms": "omarchy pkg add little-arms from Omarchy's official omarchy pacman repo (issue 164). Native Qt6/Wayland desktop client for Rex.",
     "packages.txt": "An optional list; each entry is added by hand with omarchy pkg add."
   }
 }

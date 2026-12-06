@@ -23,6 +23,9 @@ Checks:
               provider. 1.5.1 through 1.5.11 still runs; 1.5.12 or newer is
               recommended. The probe is `agy --version` only.
               `--without-antigravity` skips this check.
+  rex         rex server/CLI, little-arms desktop client, ~/.config/rex/init.lua,
+              and the user systemd service when systemd --user is active (issue 164).
+              `--without-rex` skips this check.
   storage     TRIM through LUKS and the plocate prune drop-in (decision 0023).
               Each gap is printed with the command that fixes it. A directory
               property cannot choose a zstd level, so that check does not set
@@ -228,6 +231,17 @@ def antigravity_report(environ):
     return ([], f'agy {rendered}')
 
 
+def rex_report(environ):
+    """(problems, summary) from scripts/groundwork-rex.py, or None when opted out."""
+    path = Path(__file__).resolve().parent / 'groundwork-rex.py'
+    if not path.is_file():
+        return ['groundwork-rex.py is missing from this checkout.'], ''
+    spec = importlib.util.spec_from_file_location('groundwork_rex', path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.report(environ)
+
+
 def temp_storage(environ):
     """(problems, summary) from scripts/groundwork-tmp.py, which sits next to this file."""
     path = Path(__file__).resolve().parent / 'groundwork-tmp.py'
@@ -272,6 +286,9 @@ def main(argv=None, environ=None):
     antigravity = antigravity_report(environ)
     if antigravity is not None:
         sections.append(('Antigravity', *antigravity))
+    rex = rex_report(environ)
+    if rex is not None:
+        sections.append(('Rex', *rex))
     status = 0
     for label, problems, summary in sections:
         if args.brief:

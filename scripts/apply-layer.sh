@@ -8,7 +8,7 @@
 set -euo pipefail
 
 usage() {
-  echo "Usage: ./install.sh [--with-keyd|--without-keyd] [--with-screen-sharing|--without-screen-sharing] [--with-blip|--without-blip] [--with-local-inference|--without-local-inference] [--with-git-filter-repo|--without-git-filter-repo] [--with-tmp-on-disk|--without-tmp-on-disk] [--with-easyeffects|--without-easyeffects] [--with-tailscale|--without-tailscale] [--with-antigravity|--without-antigravity] [--migrate-to-omarchy-installers] [--keep-standalone-t3]"
+  echo "Usage: ./install.sh [--with-keyd|--without-keyd] [--with-screen-sharing|--without-screen-sharing] [--with-blip|--without-blip] [--with-local-inference|--without-local-inference] [--with-git-filter-repo|--without-git-filter-repo] [--with-tmp-on-disk|--without-tmp-on-disk] [--with-easyeffects|--without-easyeffects] [--with-tailscale|--without-tailscale] [--with-antigravity|--without-antigravity] [--with-rex|--without-rex] [--migrate-to-omarchy-installers] [--keep-standalone-t3]"
   echo "Caps Lock defaults to Escape on tap and Control while held."
   echo "Saved setup choices are reused; explicit options change those choices."
   echo "--without-keyd leaves any existing keyd configuration and service unchanged."
@@ -27,6 +27,8 @@ usage() {
   echo "--without-tailscale records that preference as off and leaves an existing Tailscale install alone. See docs/decisions/0025-tailscale-omarchy-setup.md."
   echo "--with-antigravity (the default) installs the agy CLI and the Antigravity desktop app, checks both for this kernel's pages, and pins T3 Code's Antigravity provider at the pacman-owned agy. It does not launch either app."
   echo "--without-antigravity records that preference as off and leaves an existing install, T3 Code provider entry, and key binding alone. See docs/apps/antigravity.md."
+  echo "--with-rex (the default) installs rex via Superlogical's Omarchy-aware installer, runs rex server install when systemd --user is active, installs little-arms from the omarchy repo, and seeds ~/.config/rex/init.lua when absent."
+  echo "--without-rex records that preference as off and leaves an existing install, user service, and config alone. See docs/apps/rex.md."
   echo "--migrate-to-omarchy-installers moves apps installed another way to Omarchy's own installer,"
   echo "  even after an earlier no. Without it, setup asks first and updates only report."
   echo "--keep-standalone-t3 points ~/.local/bin/t3 back at the standalone t3 CLI that setup switched"
@@ -42,6 +44,7 @@ with_tmp_on_disk=1
 with_easyeffects=1
 with_tailscale=1
 with_antigravity=1
+with_rex=1
 antigravity_bound=0
 keyd_choice=""
 sharing_choice=""
@@ -52,6 +55,7 @@ tmp_on_disk_choice=""
 easyeffects_choice=""
 tailscale_choice=""
 antigravity_choice=""
+rex_choice=""
 updating=0
 update_plugins=0
 migrate_requested=0
@@ -133,6 +137,14 @@ for arg in "$@"; do
       fi
       antigravity_choice=$arg
       [[ $arg == --with-antigravity ]] && with_antigravity=1 || with_antigravity=0
+      ;;
+    --with-rex | --without-rex)
+      if [[ -n $rex_choice && $rex_choice != "$arg" ]]; then
+        echo "Choose only one of --with-rex and --without-rex." >&2
+        exit 64
+      fi
+      rex_choice=$arg
+      [[ $arg == --with-rex ]] && with_rex=1 || with_rex=0
       ;;
     --update) updating=1 ;;
     --update-plugins) update_plugins=1 ;;
@@ -270,6 +282,17 @@ if [[ -n $stored ]]; then
         ;;
     esac
   fi
+  # Only an opt-out is saved; no line means on (issue 164).
+  if [[ -z $rex_choice ]]; then
+    case ${preferences[11]-} in
+      '') ;;
+      0) with_rex=0 ;;
+      *)
+        echo "Saved Rex choice is invalid. Preserve ~/.config/groundwork/omarchy.json and repair it before rerunning." >&2
+        exit 1
+        ;;
+    esac
+  fi
 fi
 
 # An updater installed before the Brave spec fast-forwards and then runs this
@@ -281,8 +304,8 @@ fi
 
 # Fail before installing packages or moving files when the checkout is incomplete.
 # The Bitwarden extension id and Brave policies are read from core, not a copy here.
-[[ -f "$root/keyd/default.conf" && -f "$root/packages/hypr/.config/hypr/input.lua" && -f "$root/scripts/seed-obsidian.py" && -f "$root/scripts/groundwork-screen-share.py" && -f "$root/scripts/groundwork-syncthing.py" && -f "$root/scripts/omarchy-plugins.py" && -f "$root/scripts/groundwork-node-pin.py" && -f "$root/scripts/groundwork-commit-guard.py" && -f "$root/scripts/groundwork-grep-threads.py" && -f "$root/scripts/groundwork-tmp.py" && -f "$root/scripts/groundwork-storage.py" && -f "$root/scripts/groundwork-antigravity.py" && -f "$root/config/plocate-updatedb.service.d.conf" && -f "$root/config/groundwork-easyeffects.service" && -f "$root/config/groundwork-antigravity.lua" && -f "$root/core/browser/brave.json" && ! -L "$root/core/browser/brave.json" ]] || {
-  echo "The checkout is incomplete: keyd config, Hyprland input override, Obsidian helper, Syncthing helper, plugin helper, Node pin helper, commit guard helper, grep threads helper, temp storage helper, storage helper, Antigravity helper, plocate drop-in, EasyEffects unit, Antigravity binding, or Brave spec is missing." >&2
+[[ -f "$root/keyd/default.conf" && -f "$root/packages/hypr/.config/hypr/input.lua" && -f "$root/scripts/seed-obsidian.py" && -f "$root/scripts/groundwork-screen-share.py" && -f "$root/scripts/groundwork-syncthing.py" && -f "$root/scripts/omarchy-plugins.py" && -f "$root/scripts/groundwork-node-pin.py" && -f "$root/scripts/groundwork-commit-guard.py" && -f "$root/scripts/groundwork-grep-threads.py" && -f "$root/scripts/groundwork-tmp.py" && -f "$root/scripts/groundwork-storage.py" && -f "$root/scripts/groundwork-antigravity.py" && -f "$root/scripts/groundwork-rex.py" && -f "$root/config/plocate-updatedb.service.d.conf" && -f "$root/config/groundwork-easyeffects.service" && -f "$root/config/groundwork-antigravity.lua" && -f "$root/config/rex-init.lua" && -f "$root/core/browser/brave.json" && ! -L "$root/core/browser/brave.json" ]] || {
+  echo "The checkout is incomplete: keyd config, Hyprland input override, Obsidian helper, Syncthing helper, plugin helper, Node pin helper, commit guard helper, grep threads helper, temp storage helper, storage helper, Antigravity helper, Rex helper, plocate drop-in, EasyEffects unit, Antigravity binding, Rex default config, or Brave spec is missing." >&2
   exit 1
 }
 
@@ -976,6 +999,11 @@ privileged_changes_needed() {
       python3 "$root/scripts/groundwork-update.py" package-rejected antigravity || return 0
     fi
   fi
+  if [[ $with_rex -eq 1 ]]; then
+    if ! command -v rex >/dev/null || ! command -v little-arms >/dev/null; then
+      return 0
+    fi
+  fi
   # TRIM, fstrim.timer, or the plocate drop-in still pending (decision 0023).
   # Read-only. A directory zstd level is not applied.
   if python3 "$root/scripts/groundwork-storage.py" needed; then
@@ -1667,6 +1695,68 @@ else
   echo "Skipped Antigravity setup; any existing agy, Antigravity Desktop, T3 Code provider, and key binding were left alone."
 fi
 
+# Rex server/CLI and Omarchy native desktop client little-arms (issue 164).
+# Superlogical's official install.sh detects Omarchy and adds its pacman repo
+# without performing a partial/full upgrade, so `omarchy update` keeps `rex` up
+# to date. `little-arms` ships in Omarchy's official `omarchy` pacman repo.
+rex_installer_url='https://pkgs.superlogical.com/rex/install.sh'
+install_rex() {
+  local rex_installer="" seed_report="" seed_status=0
+  if ! command -v rex >/dev/null; then
+    rex_installer=$(mktemp)
+    if ! curl --proto '=https' --proto-redir '=https' --tlsv1.2 --connect-timeout 10 --max-time 60 \
+      -fsSL -o "$rex_installer" "$rex_installer_url"; then
+      rm -f -- "$rex_installer"
+      echo "Could not download the Rex installer ($rex_installer_url). Check your network and rerun ./install.sh." >&2
+      exit 1
+    fi
+    if ! sh "$rex_installer" </dev/null; then
+      rm -f -- "$rex_installer"
+      echo "The Rex installer failed. Fix the message above and rerun ./install.sh." >&2
+      exit 1
+    fi
+    rm -f -- "$rex_installer"
+    if ! command -v rex >/dev/null; then
+      echo "rex is still unavailable after running $rex_installer_url." >&2
+      exit 1
+    fi
+  fi
+
+  if command -v systemctl >/dev/null && systemctl --user show-environment >/dev/null 2>&1; then
+    if ! systemctl --user is-enabled --quiet rex.socket 2>/dev/null &&
+      ! systemctl --user is-enabled --quiet rex.service 2>/dev/null; then
+      if ! rex server install </dev/null; then
+        echo "Rex user service could not be installed; run 'rex server install' once your systemd user session is active." >&2
+      fi
+    fi
+  else
+    echo "No active systemd user session; skipping 'rex server install'. Run 'rex server install' once your desktop session is active."
+  fi
+
+  if ! command -v little-arms >/dev/null; then
+    omarchy pkg add little-arms
+    if ! command -v little-arms >/dev/null; then
+      echo "little-arms is still unavailable after installing from the omarchy repository." >&2
+      exit 1
+    fi
+  fi
+
+  seed_report=$(python3 "$root/scripts/groundwork-rex.py" seed-config) || seed_status=$?
+  if [[ $seed_status -ne 0 ]]; then
+    echo "Rex default configuration (~/.config/rex/init.lua) could not be seeded. Fix the message above and rerun ./install.sh." >&2
+    exit 1
+  elif [[ $seed_report == seeded ]]; then
+    echo "Rex is installed with little-arms and a default ~/.config/rex/init.lua. See docs/apps/rex.md."
+  else
+    echo "Rex is installed with little-arms; existing ~/.config/rex/init.lua was left unchanged. See docs/apps/rex.md."
+  fi
+}
+if [[ $with_rex -eq 1 ]]; then
+  install_rex
+else
+  echo "Skipped Rex setup; any existing rex, little-arms, user service, and ~/.config/rex/init.lua were left alone."
+fi
+
 # Brave's release channel, through Omarchy. Brave Origin is a different browser
 # and is not installed here. Chromium is part of the base system and is kept.
 install_missing_brave
@@ -2261,7 +2351,7 @@ register_choices() {
   python3 "$root/scripts/groundwork-update.py" register "$root" "$with_keyd" "$with_screen_sharing" \
     "${GROUNDWORK_OBSIDIAN_VAULT:-$HOME/Documents/Obsidian/my_obsidian_vault}" "$with_blip" "$with_local_inference" \
     "$declined_migrations" "$with_git_filter_repo" "$with_tmp_on_disk" "$with_easyeffects" "$with_tailscale" \
-    "$with_antigravity"
+    "$with_antigravity" "$with_rex"
 }
 register_choices
 saved_declines=$declined_migrations

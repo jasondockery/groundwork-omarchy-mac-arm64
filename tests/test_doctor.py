@@ -41,8 +41,13 @@ class HostToolsTests(unittest.TestCase):
         for name in TOOLS:
             self.stub(name, PROCPS_PS if name == 'ps' else '#!/bin/sh\nexit 0\n')
         self.stub('agy', '#!/bin/sh\nif [ "$1" = --version ]; then echo 1.5.12; exit 0; fi\nexit 0\n')
+        self.stub('rex', '#!/bin/sh\nif [ "$1" = --version ]; then echo "rex 0.1.0"; exit 0; fi\nexit 0\n')
+        self.stub('little-arms', '#!/bin/sh\nexit 0\n')
         home = self.root / 'home'
         home.mkdir()
+        rex_cfg = home / '.config/rex/init.lua'
+        rex_cfg.parent.mkdir(parents=True, exist_ok=True)
+        rex_cfg.write_text('-- fixture\n')
         system = self.root / 'system'
         test_tmp_on_disk.seed_system(system)
         test_tmp_on_disk.fake_systemctl(self.bin)
@@ -110,7 +115,8 @@ class HostToolsTests(unittest.TestCase):
         self.assertEqual(status, 0)
         self.assertEqual(text, 'Host tools: ok (lsof, ps -o lstart=, rg, jq, shellcheck, ssh, git)\n'
                                f'Temp storage: ok ({TEMP_OK})\n'
-                               'Antigravity: ok (agy 1.5.12)\n' + self.storage_ok())
+                               'Antigravity: ok (agy 1.5.12)\n'
+                               'Rex: ok (rex 0.1.0, little-arms)\n' + self.storage_ok())
         self.assertEqual(self.doctor('--brief'), (0, ''))
 
     def test_each_missing_tool_names_its_install_line(self):
@@ -145,6 +151,7 @@ class HostToolsTests(unittest.TestCase):
                                '  lsof is missing (lsof). Install it with: sudo pacman -S --needed lsof\n'
                                f'Temp storage: ok ({TEMP_OK})\n'
                                'Antigravity: ok (agy 1.5.12)\n'
+                               'Rex: ok (rex 0.1.0, little-arms)\n'
                                + self.storage_ok())
 
     def test_several_missing_tools_are_each_listed(self):
@@ -223,6 +230,7 @@ class HostToolsTests(unittest.TestCase):
                                capture_output=True, text=True, timeout=10)
         self.assertEqual(brief.returncode, 0, brief.stderr)
         self.assertEqual(brief.stdout, 'Temp storage: groundwork-tmp.py is missing from this checkout.\n'
+                                       'Rex: groundwork-rex.py is missing from this checkout.\n'
                                        'Storage defaults: groundwork-storage.py is missing from this checkout.\n')
 
     def test_bad_usage_exits_2(self):
@@ -307,6 +315,27 @@ class HostToolsTests(unittest.TestCase):
         self.assertEqual(status, 1)
         self.assertIn('could not be read from agy --version', text)
         self.assertNotIn('--help', text)
+
+    def test_missing_rex_and_little_arms_are_reported(self):
+        (self.bin / 'rex').unlink()
+        (self.bin / 'little-arms').unlink()
+        status, text = self.doctor()
+        self.assertEqual(status, 1)
+        self.assertIn('rex is missing', text)
+        self.assertIn('https://pkgs.superlogical.com/rex/install.sh', text)
+        self.assertIn('little-arms is missing', text)
+        self.assertIn('omarchy pkg add little-arms', text)
+
+    def test_rex_opt_out_skips_doctor_section(self):
+        (self.bin / 'rex').unlink()
+        (self.bin / 'little-arms').unlink()
+        config = Path(self.environ['XDG_CONFIG_HOME']) / 'groundwork'
+        config.mkdir(parents=True)
+        (config / 'omarchy.json').write_text('{"rex": false}\n')
+        status, text = self.doctor()
+        self.assertEqual(status, 0)
+        self.assertNotIn('Rex:', text)
+        self.assertNotIn('rex is missing', text)
 
 
 def json_quote(text):

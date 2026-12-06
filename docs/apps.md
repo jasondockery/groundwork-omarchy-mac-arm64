@@ -165,6 +165,12 @@ If something looks wrong, stop sync on all devices and compare with the backup b
 
 For desktop-only file trees, Syncthing is another free option. Its iOS path needs additional third-party software and platform compromises, so it is not this guide's default. For occasional transfers, Omarchy already includes **LocalSend**; it does not provide continuous vault sync. **Omawrite** is also included for simple Markdown editing without a vault. These are useful starting apps without adding another service.
 
+## Rex
+
+Setup installs [Rex](https://www.superlogical.com/rex) (`rex` server and CLI) using Superlogical's Omarchy-aware installer (`https://pkgs.superlogical.com/rex/install.sh`), which adds the Superlogical pacman repository without upgrading other packages so `omarchy update` keeps `rex` current. When a systemd user session is active, setup runs `rex server install` so sessions persist across disconnects and reboots. It also installs `little-arms` (`omarchy/little-arms`), the native Qt6/Wayland desktop client for Rex, and seeds a default `~/.config/rex/init.lua` when absent without overwriting an existing file.
+
+After editing `~/.config/rex/init.lua`, apply changes with `rex config reload`. Open **Little Arms** from the app launcher (`Super+Space`) or run `rex` from a terminal. Pass `./install.sh --without-rex` to skip Rex setup without touching an existing install, user service, or config. Agent rules live in [Rex](apps/rex.md).
+
 ## iMessage and session restoration
 
 iMessage on Omarchy is the opt-in [Blip](imessage.md) client (`nixfred.blip`). It stays off unless you pass `./install.sh --with-blip`. A default run and `--without-blip` leave an existing Blip install unchanged. The macOS gateway is a separate computer; its role is tracked in [groundwork-mac#25](https://github.com/jasondockery/groundwork-mac/issues/25). Follow [iMessage setup](imessage.md) for install, the manual grants, and removal.
