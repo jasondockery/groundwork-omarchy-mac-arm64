@@ -744,7 +744,7 @@ elif name == 'omarchy':
         if status:
             sys.exit(status)
         print(os.environ.get('FIXTURE_PLUGIN_LIST', '[]'))
-elif name == 'omarchy-installed-service-tailscale':
+elif name in ('omarchy-runs-tailscale', 'omarchy-installed-service-tailscale'):
     forced = os.environ.get('FIXTURE_TAILSCALE_INSTALLED', '')
     if forced == '1':
         sys.exit(0)
@@ -811,7 +811,7 @@ class InstallKeydTests(unittest.TestCase):
         stub.chmod(0o755)
         for name in ('uname', 'omarchy', 'omarchy-mise-default-tools', 'omarchy-install-dev-env', 'omarchy-remove-dev-env', 'stow', 'herdr', 'tailscale', 'keyd', 'sudo', 'hyprctl', 'curl', 'obsidian', 'bw', 'flatpak', 'chromium', 'claude', 'codex', 'opencode', 'grok', 'cursor', 'mise', 'wayvnc', 'systemctl', 'ufw', 'getconf', 'readelf', 'syncthing', 'loginctl', 'stat', 'lsof', 'shellcheck',
                      'omarchy-install-ai-t3-code', 'omarchy-install-ai-cli', 'omarchy-pkg-add-curated',
-                     'omarchy-installed-service-tailscale', 'omarchy-pkg-add',
+                     'omarchy-runs-tailscale', 'omarchy-pkg-add',
                      'omarchy-plugin-enable', 'omarchy-plugin-list', 'omarchy-webapp-install'):
             (self.bin / name).symlink_to(stub)
         (self.bin / 'git').symlink_to(host_tool('git'))
@@ -2566,6 +2566,43 @@ raise SystemExit(os.WEXITSTATUS(status))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertNotIn(b'Fixture password:', result.stdout)
         self.assertNotIn(['sudo', 'systemctl', 'enable', '--now', 'tailscaled.service'], self.calls())
+
+    def test_tailscale_prefers_omarchy_runs_tailscale_over_legacy_helper(self):
+        # Protects: Omarchy 4.6's omarchy-runs-tailscale is preferred when both helpers exist.
+        (self.bin / 'omarchy-installed-service-tailscale').symlink_to(self.bin / 'stub')
+        self.env['USER'] = 'fixture-user'
+        self.env.update(FIXTURE_TAILSCALE_INSTALLED='1', FIXTURE_TAILSCALE_STATE='Running',
+                        FIXTURE_TAILSCALE_OPERATOR='fixture-user', FIXTURE_TAILSCALE_RECEIVE='1',
+                        FIXTURE_PLUGIN_LIST='[{"id": "omarchy.tailscale", "enabled": true}]')
+        desktop = self.root / 'home/.local/share/applications/Tailscale.desktop'
+        desktop.parent.mkdir(parents=True)
+        desktop.write_text('[Desktop Entry]\nExec=https://login.tailscale.com/admin/machines\n')
+        self.run_install('--without-keyd', '--without-screen-sharing')
+        calls = self.calls()
+        self.assertIn(['omarchy-runs-tailscale'], calls)
+        self.assertNotIn(['omarchy-installed-service-tailscale'], calls)
+
+    def test_tailscale_falls_back_to_legacy_helper_on_older_omarchy(self):
+        # Protects: older Omarchy releases with only omarchy-installed-service-tailscale still work.
+        (self.bin / 'omarchy-runs-tailscale').unlink()
+        (self.bin / 'omarchy-installed-service-tailscale').symlink_to(self.bin / 'stub')
+        self.env['USER'] = 'fixture-user'
+        self.env.update(FIXTURE_TAILSCALE_INSTALLED='0', FIXTURE_TAILSCALE_STATE='Running')
+        self.run_install('--without-keyd', '--without-screen-sharing')
+        calls = self.calls()
+        self.assertIn(['omarchy-installed-service-tailscale'], calls)
+        self.assertNotIn(['omarchy-runs-tailscale'], calls)
+        self.assertIn(['omarchy-pkg-add', 'tailscale'], calls)
+        self.assertIn(['sudo', 'systemctl', 'enable', '--now', 'tailscaled.service'], calls)
+        self.assertIn(['sudo', 'tailscale', 'set', '--operator=fixture-user'], calls)
+
+    def test_tailscale_missing_both_helpers_fails_clearly(self):
+        # Protects: missing both Omarchy Tailscale helpers exits non-zero with a clear message.
+        (self.bin / 'omarchy-runs-tailscale').unlink()
+        result = self.run_install('--without-keyd', '--without-screen-sharing', success=False)
+        self.assertIn('Neither omarchy-runs-tailscale nor omarchy-installed-service-tailscale is on PATH.', result.stderr)
+        self.assertIn('Tailscale was left unchanged.', result.stderr)
+        self.assertEqual(self.tailscale_followup_calls(self.calls()), [])
 
 
     def test_antigravity_installs_agy_and_pins_t3_without_replacing_bindings(self):
