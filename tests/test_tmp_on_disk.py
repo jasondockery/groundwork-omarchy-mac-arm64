@@ -404,7 +404,7 @@ class TempStorageTests(unittest.TestCase):
         (self.bin / 'ps').chmod(0o755)
         (self.bin / 'agy').write_text('#!/bin/sh\nif [ "$1" = --version ]; then echo 1.5.12; exit 0; fi\nexit 0\n')
         (self.bin / 'agy').chmod(0o755)
-        (self.bin / 'rex').write_text('#!/bin/sh\nif [ "$1" = --version ]; then echo "rex 0.1.0"; exit 0; fi\nexit 0\n')
+        (self.bin / 'rex').write_text('#!/bin/sh\nif [ "$1" = version ]; then echo "rex 0.1.0"; exit 0; fi\nexit 0\n')
         (self.bin / 'rex').chmod(0o755)
         (self.bin / 'little-arms').write_text('#!/bin/sh\nexit 0\n')
         (self.bin / 'little-arms').chmod(0o755)

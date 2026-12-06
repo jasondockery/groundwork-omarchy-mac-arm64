@@ -127,9 +127,9 @@ def seed_config(environ, template=TEMPLATE):
 
 
 def read_rex_version(rex_bin, environ):
-    """First non-empty line from `rex --version`, or None when unreadable."""
+    """First non-empty line from `rex version`, or None when unreadable."""
     try:
-        result = subprocess.run([rex_bin, '--version'], env=environ, stdin=subprocess.DEVNULL,
+        result = subprocess.run([rex_bin, 'version'], env=environ, stdin=subprocess.DEVNULL,
                                 capture_output=True, text=True, errors='replace',
                                 timeout=PROBE_SECONDS)
     except (OSError, subprocess.TimeoutExpired):
@@ -188,7 +188,7 @@ def report(environ):
     else:
         version = read_rex_version(rex_bin, environ)
         if version is None:
-            problems.append(f'{rex_bin} is installed but its version could not be read from rex --version.')
+            problems.append(f'{rex_bin} is installed but its version could not be read from rex version.')
         if systemd_user_available(environ) and not rex_service_enabled(environ):
             problems.append('Rex user service is not enabled. Enable it with: rex server install')
 
