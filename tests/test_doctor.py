@@ -13,6 +13,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from unittest import mock
 import unittest
 
 import test_tmp_on_disk
@@ -336,6 +337,91 @@ class HostToolsTests(unittest.TestCase):
         self.assertEqual(status, 0)
         self.assertNotIn('Rex:', text)
         self.assertNotIn('rex is missing', text)
+
+    def test_t3_indexeddb_absent_is_a_noop(self):
+        self.assertIsNone(doctor.t3_indexeddb_report(self.environ))
+        status, text = self.doctor()
+        self.assertEqual(status, 0)
+        self.assertNotIn('T3 Code:', text)
+        self.assertEqual(self.doctor('--brief'), (0, ''))
+
+    def test_t3_indexeddb_under_threshold_passes(self):
+        db_dir = Path(self.environ['XDG_CONFIG_HOME']) / 't3code-v2' / 'IndexedDB' / 'file__0.indexeddb.leveldb'
+        db_dir.mkdir(parents=True)
+        (db_dir / '000001.ldb').write_bytes(b'x' * 2048)
+        status, text = self.doctor()
+        self.assertEqual(status, 0)
+        self.assertIn('T3 Code: ok (IndexedDB 2.0 KiB)\n', text)
+        self.assertEqual(self.doctor('--brief'), (0, ''))
+
+    def test_t3_indexeddb_at_threshold_passes(self):
+        db_dir = Path(self.environ['XDG_CONFIG_HOME']) / 't3code-v2' / 'IndexedDB'
+        db_dir.mkdir(parents=True)
+        (db_dir / 'data.ldb').write_bytes(b'x' * 1024)
+        with mock.patch.object(doctor, 'T3_INDEXEDDB_WARN_BYTES', 1024):
+            status, text = self.doctor()
+            self.assertEqual(status, 0)
+            self.assertIn('T3 Code: ok (IndexedDB 1.0 KiB)\n', text)
+
+    def test_t3_indexeddb_over_threshold_warns_with_safe_recovery(self):
+        db_dir = Path(self.environ['XDG_CONFIG_HOME']) / 't3code-v2' / 'IndexedDB' / 'file__0.indexeddb.leveldb'
+        db_dir.mkdir(parents=True)
+        sample = db_dir / '000001.ldb'
+        payload = b'a' * 1536
+        sample.write_bytes(payload)
+        with mock.patch.object(doctor, 'T3_INDEXEDDB_WARN_BYTES', 1024):
+            status, text = self.doctor()
+            self.assertEqual(status, 1)
+            self.assertIn('T3 Code: 1 problem\n', text)
+            self.assertIn('1.5 KiB (over 1.0 KiB)', text)
+            self.assertIn('t3code:connection-runtime', text)
+            self.assertIn('`thread` object store', text)
+            self.assertIn('`catalog` store', text)
+            self.assertIn('Never delete the whole t3code:connection-runtime database', text)
+            brief_status, brief_text = self.doctor('--brief')
+            self.assertEqual(brief_status, 0)
+            self.assertEqual(len(brief_text.splitlines()), 1)
+            self.assertTrue(brief_text.startswith('T3 Code: IndexedDB at '))
+        self.assertEqual(sample.read_bytes(), payload)
+
+    def test_t3_indexeddb_symlinks_are_not_followed(self):
+        outside = self.root / 'outside'
+        outside.mkdir()
+        (outside / 'huge.bin').write_bytes(b'x' * 4096)
+        # Symlinked IndexedDB root itself is skipped.
+        t3_dir = Path(self.environ['XDG_CONFIG_HOME']) / 't3code-v2'
+        t3_dir.mkdir(parents=True)
+        (t3_dir / 'IndexedDB').symlink_to(outside)
+        with mock.patch.object(doctor, 'T3_INDEXEDDB_WARN_BYTES', 1024):
+            self.assertIsNone(doctor.t3_indexeddb_report(self.environ))
+        # Symlinked entry inside a real IndexedDB directory is not followed.
+        (t3_dir / 'IndexedDB').unlink()
+        db_dir = t3_dir / 'IndexedDB'
+        db_dir.mkdir()
+        (db_dir / 'link.bin').symlink_to(outside / 'huge.bin')
+        (db_dir / 'small.ldb').write_bytes(b'x' * 100)
+        with mock.patch.object(doctor, 'T3_INDEXEDDB_WARN_BYTES', 1024):
+            problems, summary = doctor.t3_indexeddb_report(self.environ)
+            self.assertEqual(problems, [])
+            self.assertTrue(summary.startswith('IndexedDB '))
+
+    def test_t3_indexeddb_falls_back_to_home_config_when_xdg_unset(self):
+        env = dict(self.environ)
+        env.pop('XDG_CONFIG_HOME', None)
+        db_dir = Path(env['HOME']) / '.config' / 't3code-v2' / 'IndexedDB'
+        db_dir.mkdir(parents=True)
+        (db_dir / '000001.ldb').write_bytes(b'x' * 2048)
+        problems, summary = doctor.t3_indexeddb_report(env, warn_bytes=4096)
+        self.assertEqual(problems, [])
+        self.assertEqual(summary, 'IndexedDB 2.0 KiB')
+
+    def test_t3_indexeddb_docs_warn_against_deleting_whole_database(self):
+        for rel in ('docs/apps/t3-code.md', 'docs/apps.md'):
+            with self.subTest(path=rel):
+                text = (REPO / rel).read_text(encoding='utf-8')
+                self.assertIn('`thread` object store', text)
+                self.assertIn('`catalog` object store', text)
+                self.assertIn('Never** delete the whole `t3code:connection-runtime` database', text)
 
 
 def json_quote(text):

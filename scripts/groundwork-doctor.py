@@ -26,6 +26,10 @@ Checks:
   rex         rex server/CLI, little-arms desktop client, ~/.config/rex/init.lua,
               and the user systemd service when systemd --user is active (issue 164).
               `--without-rex` skips this check.
+  t3 code     read-only aggregate disk usage of ~/.config/t3code-v2/IndexedDB
+              without opening the database (issue #170). Warns when it exceeds
+              512 MiB and points to the safe `thread` object store recovery step.
+              Skipped when T3 Code's IndexedDB directory is absent.
   storage     TRIM through LUKS and the plocate prune drop-in (decision 0023).
               Each gap is printed with the command that fixes it. A directory
               property cannot choose a zstd level, so that check does not set
@@ -69,6 +73,7 @@ AGY_MINIMUM = (1, 5, 1)
 AGY_RECOMMENDED = (1, 5, 12)
 AGY_PROBE_SECONDS = 5
 AGY_VERSION = re.compile(r'(\d+)\.(\d+)\.(\d+)')
+T3_INDEXEDDB_WARN_BYTES = 512 * 1024 * 1024
 
 
 def load_storage():
@@ -242,6 +247,71 @@ def rex_report(environ):
     return module.report(environ)
 
 
+def _human_bytes(n):
+    value = float(n)
+    for unit in ('B', 'KiB', 'MiB', 'GiB'):
+        if value < 1024 or unit == 'GiB':
+            return f'{value:.0f} {unit}' if unit == 'B' else f'{value:.1f} {unit}'
+        value /= 1024
+
+
+def _tree_size(path):
+    """Aggregate byte size under path without following symlinks or opening files."""
+    total = 0
+    stack = [str(path)]
+    while stack:
+        try:
+            with os.scandir(stack.pop()) as entries:
+                for entry in entries:
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            stack.append(entry.path)
+                        else:
+                            total += entry.stat(follow_symlinks=False).st_size
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+    return total
+
+
+def t3_indexeddb_path(environ):
+    """Path to ~/.config/t3code-v2/IndexedDB (respecting XDG_CONFIG_HOME), or None."""
+    config_home = environ.get('XDG_CONFIG_HOME') or ''
+    if not config_home:
+        home = environ.get('HOME') or ''
+        if not home:
+            return None
+        config_home = str(Path(home) / '.config')
+    return Path(config_home) / 't3code-v2' / 'IndexedDB'
+
+
+def t3_indexeddb_report(environ, warn_bytes=None):
+    """(problems, summary) for T3 Code's IndexedDB directory, or None when absent.
+
+    Read-only: walks directory entries and stats file sizes on disk without
+    opening the IndexedDB database or modifying any files.
+    """
+    if warn_bytes is None:
+        warn_bytes = T3_INDEXEDDB_WARN_BYTES
+    path = t3_indexeddb_path(environ)
+    if path is None or path.is_symlink() or not path.is_dir():
+        return None
+    size = _tree_size(path)
+    rendered = _human_bytes(size)
+    if size > warn_bytes:
+        limit = _human_bytes(warn_bytes)
+        return ([
+            f'IndexedDB at {path} is {rendered} (over {limit}). '
+            'First confirm affected threads are synced and accessible from the server, '
+            'then in DevTools -> Application -> IndexedDB -> t3code:connection-runtime '
+            'select only the `thread` object store -> Clear object store and reload. '
+            'Never delete the whole t3code:connection-runtime database or '
+            '~/.config/t3code-v2/IndexedDB (the `catalog` store holds connection profiles and tokens).'
+        ], '')
+    return ([], f'IndexedDB {rendered}')
+
+
 def temp_storage(environ):
     """(problems, summary) from scripts/groundwork-tmp.py, which sits next to this file."""
     path = Path(__file__).resolve().parent / 'groundwork-tmp.py'
@@ -289,6 +359,9 @@ def main(argv=None, environ=None):
     rex = rex_report(environ)
     if rex is not None:
         sections.append(('Rex', *rex))
+    t3_indexeddb = t3_indexeddb_report(environ)
+    if t3_indexeddb is not None:
+        sections.append(('T3 Code', *t3_indexeddb))
     status = 0
     for label, problems, summary in sections:
         if args.brief:
