@@ -505,13 +505,14 @@ class UpdateTests(unittest.TestCase):
                      'groundwork-syncthing.py', 'omarchy-plugins.py',
                      'groundwork-node-pin.py', 'groundwork-commit-guard.py',
                      'groundwork-grep-threads.py', 'groundwork-tmp.py', 'groundwork-storage.py',
-                     'groundwork-antigravity.py'):
+                     'groundwork-antigravity.py', 'groundwork-rex.py'):
             (self.seed / 'scripts' / name).write_text('# fixture\n')
         dropin = self.seed / 'config'
         dropin.mkdir()
         (dropin / 'plocate-updatedb.service.d.conf').write_text('# fixture\n')
         (dropin / 'groundwork-easyeffects.service').write_text('# fixture\n')
         (dropin / 'groundwork-antigravity.lua').write_text('-- fixture\n')
+        (dropin / 'rex-init.lua').write_text('-- fixture\n')
         self.commit(self.seed)
         self.command('git', '-C', str(self.seed), 'push', 'origin', 'main')
         self.assertEqual(self.git('rev-parse', 'HEAD'), pinned)
@@ -711,6 +712,21 @@ class UpdateTests(unittest.TestCase):
         self.assertNotIn('antigravity', json.loads(self.config.read_text()))
         self.assertTrue(updater.antigravity_enabled(updater.settings()))
         broken = dict(json.loads(self.config.read_text()), antigravity='no')
+        self.config.write_text(json.dumps(broken))
+        with self.assertRaises(updater.UpdateError):
+            updater.settings()
+
+    def test_rex_opt_out_is_saved_and_opting_back_in_removes_it(self):
+        # Issue 164: only the opt-out is stored; on is the default.
+        vault = str(self.home / 'Notes')
+        updater.register(str(self.source), '0', '0', vault, '0', '0', '', '0', '1', '1', '1', '1', '0')
+        saved = json.loads(self.config.read_text())
+        self.assertIs(saved['rex'], False)
+        self.assertFalse(updater.rex_enabled(updater.settings()))
+        updater.register(str(self.source), '0', '0', vault, '0', '0', '', '0', '1', '1', '1', '1', '1')
+        self.assertNotIn('rex', json.loads(self.config.read_text()))
+        self.assertTrue(updater.rex_enabled(updater.settings()))
+        broken = dict(json.loads(self.config.read_text()), rex='no')
         self.config.write_text(json.dumps(broken))
         with self.assertRaises(updater.UpdateError):
             updater.settings()

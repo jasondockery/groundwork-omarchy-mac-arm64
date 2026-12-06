@@ -13,6 +13,9 @@
 # Antigravity is not listed here. Setup installs the agy CLI with
 # omarchy-install-ai-cli agy (package antigravity-cli) and the antigravity
 # desktop package, and does not launch either. See docs/apps/antigravity.md.
+# Rex and little-arms are not listed here. Setup installs rex via Superlogical's
+# Omarchy-aware installer, runs rex server install, and installs little-arms
+# from the omarchy repo. See docs/apps/rex.md.
 # Add optional packages one line at a time:
 #   omarchy pkg add <name>
 #

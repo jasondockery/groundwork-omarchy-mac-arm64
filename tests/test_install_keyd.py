@@ -331,6 +331,17 @@ elif name == 'curl':
             output.write_text(digest + '  bun-linux-aarch64.zip\\n')
             sys.exit(0)
         sys.exit(1)
+    if url == 'https://pkgs.superlogical.com/rex/install.sh':
+        rex_status = int(os.environ.get('FIXTURE_REX_INSTALL_STATUS', '0'))
+        if rex_status:
+            output.write_text(f'#!/bin/sh\\nexit {rex_status}\\n')
+        else:
+            output.write_text(
+                '#!/bin/sh\\n'
+                'ln -sf "$INSTALL_FIXTURE/bin/stub" "$INSTALL_FIXTURE/bin/rex"\\n'
+                'exit 0\\n'
+            )
+        sys.exit(0)
     raise SystemExit('Unexpected download: ' + url)
 elif name == 'omarchy-install-ai-t3-code':
     # The layout of Omarchy's omarchy-install-ai-t3-code and
@@ -446,6 +457,11 @@ elif name == 'systemctl':
         sys.exit(0 if os.environ.get('FIXTURE_SYNCTHING_ACTIVE') == '1' else 3)
     if args[:1] == ['--user'] and 'groundwork-easyeffects.service' in args:
         sys.exit(int(os.environ.get('FIXTURE_EASYEFFECTS_SYSTEMCTL_STATUS', '0')))
+    if args == ['--user', 'show-environment']:
+        sys.exit(int(os.environ.get('FIXTURE_SYSTEMD_USER_STATUS', '0')))
+    if args[:2] == ['--user', 'is-enabled'] and args[-1] in ('rex.socket', 'rex.service'):
+        enabled = os.environ.get('FIXTURE_REX_SERVICE_ENABLED') == '1' or (root / 'rex-service-enabled').exists()
+        sys.exit(0 if enabled else 1)
     if 'omarchy-tailscale-receive.service' in args:
         enabled = os.environ.get('FIXTURE_TAILSCALE_RECEIVE') == '1'
         if 'is-enabled' in args or 'is-active' in args:
@@ -653,6 +669,17 @@ elif name == 'omarchy-pkg-add-curated':
         install_antigravity_cli()
         sys.exit(0)
     sys.exit(1)
+elif name == 'rex':
+    if args == ['--version']:
+        print(os.environ.get('FIXTURE_REX_VERSION', 'rex 0.1.0'))
+        sys.exit(0)
+    if args == ['server', 'install']:
+        status = int(os.environ.get('FIXTURE_REX_SERVER_INSTALL_STATUS', '0'))
+        if status:
+            sys.exit(status)
+        (root / 'rex-service-enabled').write_text('enabled\\n')
+        sys.exit(0)
+    sys.exit(0)
 elif name == 'omarchy':
     if args[:2] == ['pkg', 'drop'] and len(args) == 3 and args[2] in ('antigravity', 'antigravity-cli'):
         drop_package(args[2])
@@ -693,6 +720,13 @@ elif name == 'omarchy':
             target.symlink_to(root / 'bin' / 'stub')
     if args[:3] == ['pkg', 'add', 'easyeffects']:
         target = root / 'bin' / 'easyeffects'
+        if not target.exists():
+            target.symlink_to(root / 'bin' / 'stub')
+    if args[:3] == ['pkg', 'add', 'little-arms']:
+        status = int(os.environ.get('FIXTURE_LITTLE_ARMS_ADD_STATUS', '0'))
+        if status:
+            sys.exit(status)
+        target = root / 'bin' / 'little-arms'
         if not target.exists():
             target.symlink_to(root / 'bin' / 'stub')
     if args[:3] == ['pkg', 'add', 'lsp-plugins-lv2']:
@@ -2774,6 +2808,55 @@ raise SystemExit(os.WEXITSTATUS(status))
         result = self.run_install('--without-keyd', '--without-screen-sharing', success=False)
         self.assertIn('omarchy-install-ai-cli agy failed.', result.stderr)
         self.assertFalse((self.root / 'home/.t3/userdata/settings.json').exists())
+
+    def test_default_install_sets_up_rex_little_arms_service_and_config(self):
+        result = self.run_install('--without-keyd', '--without-screen-sharing')
+        calls = self.calls()
+        self.assertTrue(any(
+            call[0] == 'curl' and 'https://pkgs.superlogical.com/rex/install.sh' in call
+            for call in calls
+        ))
+        self.assertIn(['rex', 'server', 'install'], calls)
+        self.assertIn(['omarchy', 'pkg', 'add', 'little-arms'], calls)
+        cfg = self.root / 'home/.config/rex/init.lua'
+        self.assertTrue(cfg.is_file())
+        self.assertEqual(cfg.read_bytes(), (REPO / 'config/rex-init.lua').read_bytes())
+        self.assertIn('Rex is installed with little-arms', result.stdout)
+
+        # Customize init.lua and rerun: idempotent, preserves user edits, no curl/reinstall.
+        custom = b'-- user custom rex config\nrex.set("resume.trust.codex", false)\n'
+        cfg.write_bytes(custom)
+        (self.root / 'calls.jsonl').unlink()
+        rerun = self.run_install('--without-keyd', '--without-screen-sharing')
+        rerun_calls = self.calls()
+        self.assertFalse(any(call[0] == 'curl' for call in rerun_calls))
+        self.assertNotIn(['rex', 'server', 'install'], rerun_calls)
+        self.assertNotIn(['omarchy', 'pkg', 'add', 'little-arms'], rerun_calls)
+        self.assertEqual(cfg.read_bytes(), custom)
+        self.assertIn('left unchanged', rerun.stdout)
+
+    def test_rex_skips_server_install_without_systemd_user_session(self):
+        self.env['FIXTURE_SYSTEMD_USER_STATUS'] = '1'
+        result = self.run_install('--without-keyd', '--without-screen-sharing')
+        calls = self.calls()
+        self.assertNotIn(['rex', 'server', 'install'], calls)
+        self.assertIn(['omarchy', 'pkg', 'add', 'little-arms'], calls)
+        self.assertIn('No active systemd user session', result.stdout)
+        self.assertTrue((self.root / 'home/.config/rex/init.lua').is_file())
+
+    def test_without_rex_saves_opt_out_and_skips_installation(self):
+        result = self.run_install('--without-keyd', '--without-screen-sharing', '--without-rex')
+        calls = self.calls()
+        self.assertFalse(any(
+            call[0] == 'curl' and 'https://pkgs.superlogical.com/rex/install.sh' in call
+            for call in calls
+        ))
+        self.assertNotIn(['rex', 'server', 'install'], calls)
+        self.assertNotIn(['omarchy', 'pkg', 'add', 'little-arms'], calls)
+        self.assertFalse((self.root / 'home/.config/rex/init.lua').exists())
+        saved = json.loads((self.root / 'home/.config/groundwork/omarchy.json').read_text())
+        self.assertIs(saved['rex'], False)
+        self.assertIn('Skipped Rex setup', result.stdout)
 
 
 if __name__ == '__main__':
