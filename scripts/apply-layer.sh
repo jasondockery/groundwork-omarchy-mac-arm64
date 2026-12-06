@@ -411,17 +411,26 @@ tailscale_admin_app_current() {
 text=pathlib.Path(sys.argv[1]).read_text(errors="replace")
 raise SystemExit(0 if sys.argv[2] in text else 1)' "$desktop" "$tailscale_admin_url"
 }
+tailscale_status_helper() {
+  if command -v omarchy-runs-tailscale >/dev/null; then
+    printf '%s\n' omarchy-runs-tailscale
+  elif command -v omarchy-installed-service-tailscale >/dev/null; then
+    printf '%s\n' omarchy-installed-service-tailscale
+  else
+    return 1
+  fi
+}
 tailscale_login_needed() {
   echo "Complete tailnet sign-in with: $tailscale_login_command"
   echo "Run that command on this machine when you can sign in. Then rerun groundwork-update to set the operator and enable Taildrop, the bar plugin, and the Admin Console app."
 }
 install_tailscale() {
-  local helper_status=0 installed=0 desktop
-  if ! command -v omarchy-installed-service-tailscale >/dev/null; then
-    echo "omarchy-installed-service-tailscale is not on PATH. Update Omarchy, then rerun ./install.sh. Tailscale was left unchanged." >&2
+  local helper helper_status=0 installed=0 desktop
+  if ! helper=$(tailscale_status_helper); then
+    echo "Neither omarchy-runs-tailscale nor omarchy-installed-service-tailscale is on PATH. Update Omarchy, then rerun ./install.sh. Tailscale was left unchanged." >&2
     exit 1
   fi
-  timeout 15 omarchy-installed-service-tailscale >/dev/null 2>&1 || helper_status=$?
+  timeout 15 "$helper" >/dev/null 2>&1 || helper_status=$?
   if [[ $helper_status -eq 124 ]]; then
     echo "Omarchy's Tailscale check did not finish within 15 seconds, so setup left Tailscale unchanged." >&2
     tailscale_login_needed
@@ -950,10 +959,11 @@ privileged_changes_needed() {
   # A missing Brave install or a policy that is not root:root and current needs
   # administrator permission. Retrying a launch of an installed brave-bin does not.
   brave_changes_needed && return 0
-  if [[ $with_tailscale -eq 1 ]] && command -v omarchy-installed-service-tailscale >/dev/null; then
+  local tailscale_helper
+  if [[ $with_tailscale -eq 1 ]] && tailscale_helper=$(tailscale_status_helper); then
     # 124 is the 15-second timeout, and decision 0025 does not ask for administrator permission.
     local helper_status=0
-    timeout 15 omarchy-installed-service-tailscale >/dev/null 2>&1 || helper_status=$?
+    timeout 15 "$tailscale_helper" >/dev/null 2>&1 || helper_status=$?
     if [[ $helper_status -eq 0 ]]; then
       if tailscale_signed_in && ! tailscale_operator_current; then
         return 0

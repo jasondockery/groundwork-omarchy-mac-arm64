@@ -4,7 +4,7 @@ The [shared Tailscale guide in groundwork-core](https://github.com/jasondockery/
 
 ## Install and sign in
 
-`./install.sh` finishes Tailscale the way Omarchy does. It asks `omarchy-installed-service-tailscale` whether the service is already there. When that check says the service is missing, setup adds the package with `omarchy-pkg-add tailscale` and enables `tailscaled`. Sign-in stays a command you run yourself, so setup can finish when nobody is at the keyboard.
+`./install.sh` finishes Tailscale the way Omarchy does. It asks `omarchy-runs-tailscale` (falling back to `omarchy-installed-service-tailscale` on older Omarchy releases) whether the service is already there. When that check says the service is missing, setup adds the package with `omarchy-pkg-add tailscale` and enables `tailscaled`. Sign-in stays a command you run yourself, so setup can finish when nobody is at the keyboard.
 
 When this machine still needs a tailnet login, setup prints this command and exits successfully:
 
