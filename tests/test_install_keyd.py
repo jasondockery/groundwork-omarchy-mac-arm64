@@ -733,6 +733,21 @@ elif name == 'omarchy':
         dest = root / 'usr/lib/lv2/lsp-plugins.lv2'
         dest.mkdir(parents=True, exist_ok=True)
         (dest / 'manifest.ttl').write_text('# fixture\\n')
+    if args[:3] == ['pkg', 'add', 'remmina']:
+        if os.environ.get('FIXTURE_REMMINA_SKIP_BIN') != '1':
+            target = root / 'bin' / 'remmina'
+            if not target.exists():
+                target.symlink_to(root / 'bin' / 'stub')
+            plugin = root / 'usr/lib/remmina/plugins/remmina-plugin-vnc.so'
+            plugin.parent.mkdir(parents=True, exist_ok=True)
+            if not plugin.exists():
+                plugin.write_bytes(b'\\x7fELF' + bytes(16))
+    if args[:3] == ['pkg', 'add', 'libvncserver']:
+        if os.environ.get('FIXTURE_LIBVNCSERVER_SKIP_LIB') != '1':
+            lib = root / 'usr/lib/libvncclient.so.1'
+            lib.parent.mkdir(parents=True, exist_ok=True)
+            if not lib.exists():
+                lib.write_bytes(b'\\x7fELF' + bytes(16))
     if args[:2] == ['pkg', 'add'] and os.environ.get('FIXTURE_MATERIALIZE_ADDED') == '1' and len(args) > 2:
         mapping = {'openssh': 'ssh', 'cursor-bin': 'cursor', 'libnotify': 'notify-send', 'wl-clipboard': 'wl-copy', 'xdg-utils': 'xdg-open'}
         executable = mapping.get(args[2], args[2])
@@ -2894,6 +2909,51 @@ raise SystemExit(os.WEXITSTATUS(status))
         saved = json.loads((self.root / 'home/.config/groundwork/omarchy.json').read_text())
         self.assertIs(saved['rex'], False)
         self.assertIn('Skipped Rex setup', result.stdout)
+
+    def test_default_install_adds_remmina_libvncserver_and_stows_passthrough(self):
+        self.run_install('--without-keyd', '--without-screen-sharing')
+        calls = self.calls()
+        self.assertIn(['omarchy', 'pkg', 'add', 'remmina'], calls)
+        self.assertIn(['omarchy', 'pkg', 'add', 'libvncserver'], calls)
+        self.assertLess(
+            calls.index(['omarchy', 'pkg', 'add', 'remmina']),
+            calls.index(['omarchy', 'pkg', 'add', 'libvncserver']),
+        )
+        self.assertTrue((self.root / 'usr/lib/libvncclient.so.1').is_file())
+        passthrough = self.root / 'home/.config/hypr/passthrough.lua'
+        self.assertTrue(passthrough.is_symlink())
+        self.assertEqual(passthrough.resolve(), REPO / 'packages/hypr/.config/hypr/passthrough.lua')
+
+    def test_remmina_update_skips_packages_when_present_and_installs_when_missing(self):
+        self.run_install('--without-keyd', '--without-screen-sharing')
+        (self.root / 'calls.jsonl').unlink()
+        result = subprocess.run(
+            ['python3', str(REPO / 'scripts/groundwork-update.py'), 'setup', str(REPO), '--update'],
+            env=self.env, capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        calls = self.calls()
+        self.assertNotIn(['omarchy', 'pkg', 'add', 'remmina'], calls)
+        self.assertNotIn(['omarchy', 'pkg', 'add', 'libvncserver'], calls)
+
+        # Removing libvncclient.so.1 causes update to reinstall libvncserver.
+        (self.root / 'usr/lib/libvncclient.so.1').unlink()
+        (self.root / 'calls.jsonl').unlink()
+        result = subprocess.run(
+            ['python3', str(REPO / 'scripts/groundwork-update.py'), 'setup', str(REPO), '--update'],
+            env=self.env, capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        calls = self.calls()
+        self.assertNotIn(['omarchy', 'pkg', 'add', 'remmina'], calls)
+        self.assertIn(['omarchy', 'pkg', 'add', 'libvncserver'], calls)
+        self.assertTrue((self.root / 'usr/lib/libvncclient.so.1').is_file())
+
+    def test_missing_libvncserver_after_pkg_add_fails_setup(self):
+        self.env['FIXTURE_LIBVNCSERVER_SKIP_LIB'] = '1'
+        result = self.run_install('--without-keyd', '--without-screen-sharing', success=False)
+        self.assertIn('libvncserver is still unavailable after omarchy pkg add', result.stderr)
+        self.assertFalse(any(call[0] in ('stow', 'hyprctl') for call in self.calls()))
 
 
 if __name__ == '__main__':

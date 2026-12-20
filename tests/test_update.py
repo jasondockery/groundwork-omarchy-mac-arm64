@@ -513,6 +513,7 @@ class UpdateTests(unittest.TestCase):
         (dropin / 'groundwork-easyeffects.service').write_text('# fixture\n')
         (dropin / 'groundwork-antigravity.lua').write_text('-- fixture\n')
         (dropin / 'rex-init.lua').write_text('-- fixture\n')
+        (self.seed / 'packages/hypr/.config/hypr/passthrough.lua').write_text('-- fixture\n')
         self.commit(self.seed)
         self.command('git', '-C', str(self.seed), 'push', 'origin', 'main')
         self.assertEqual(self.git('rev-parse', 'HEAD'), pinned)

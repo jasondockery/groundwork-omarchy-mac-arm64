@@ -408,6 +408,10 @@ class TempStorageTests(unittest.TestCase):
         (self.bin / 'rex').chmod(0o755)
         (self.bin / 'little-arms').write_text('#!/bin/sh\nexit 0\n')
         (self.bin / 'little-arms').chmod(0o755)
+        (self.bin / 'remmina').write_text('#!/bin/sh\nexit 0\n')
+        (self.bin / 'remmina').chmod(0o755)
+        write(self.system / 'usr/lib/remmina/plugins/remmina-plugin-vnc.so', 'fixture\n')
+        write(self.system / 'usr/lib/libvncclient.so.1', 'fixture\n')
         write(self.home / '.config/rex/init.lua', '-- fixture\n')
         output = io.StringIO()
         with contextlib.redirect_stdout(output):

@@ -1,6 +1,6 @@
 # Desktop apps and personal notes
 
-`./install.sh` ensures Obsidian, the Bitwarden CLI (`bw`), the Bitwarden desktop app, FreeTube, EasyEffects, and Antigravity (`agy` and the desktop app) are available alongside T3 Code Nightly, Herdr, and Tailscale. It offers Brave through Omarchy's browser installer and registers the official Bitwarden extension for installed Chromium. Omarchy (`omacom/omarchy` `quattro`) continues to own desktop bindings and application updates, including the Qt 6.12 palette fix [omarchy#14553](https://github.com/omacom/omarchy/pull/14553) on this path. Account sign-in, extension approval, and sync enrollment stay local to each user.
+`./install.sh` ensures Obsidian, the Bitwarden CLI (`bw`), the Bitwarden desktop app, FreeTube, EasyEffects, Antigravity (`agy` and the desktop app), and Remmina (with `libvncserver` for VNC) are available alongside T3 Code Nightly, Herdr, and Tailscale. It offers Brave through Omarchy's browser installer and registers the official Bitwarden extension for installed Chromium. Omarchy (`omacom/omarchy` `quattro`) continues to own desktop bindings and application updates, including the Qt 6.12 palette fix [omarchy#14553](https://github.com/omacom/omarchy/pull/14553) on this path. Account sign-in, extension approval, and sync enrollment stay local to each user.
 
 ## Brave
 
@@ -172,6 +172,12 @@ For desktop-only file trees, Syncthing is another free option. Its iOS path need
 Setup installs [Rex](https://www.superlogical.com/rex) (`rex` server and CLI) using Superlogical's Omarchy-aware installer (`https://pkgs.superlogical.com/rex/install.sh`), which adds the Superlogical pacman repository without upgrading other packages so `omarchy update` keeps `rex` current. When a systemd user session is active, setup runs `rex server install` so sessions persist across disconnects and reboots. It also installs `little-arms` (`omarchy/little-arms`), the native Qt6/Wayland desktop client for Rex, and seeds a default `~/.config/rex/init.lua` when absent without overwriting an existing file.
 
 After editing `~/.config/rex/init.lua`, apply changes with `rex config reload`. Open **Little Arms** from the app launcher (`Super+Space`) or run `rex` from a terminal. Pass `./install.sh --without-rex` to skip Rex setup without touching an existing install, user service, or config. Agent rules live in [Rex](apps/rex.md).
+
+## Remmina
+
+Setup installs [Remmina](https://remmina.org/) (`remmina`) and `libvncserver` from Arch Linux ARM `extra` via `omarchy pkg add` so you can control remote Macs over Tailscale using macOS Screen Sharing. Open **Remmina** from `Super+Space`, select **VNC**, and connect to `<mac-tailscale-name>:5900`. Press `Super+F12` to toggle Hyprland's `passthrough` submap while Remmina is focused so local `Super` bindings do not intercept Mac Command shortcuts; press `Super+F12` again to return to Omarchy's keymap.
+
+`omarchy update` updates both packages. To remove them later, run `omarchy pkg drop remmina libvncserver`. Follow [Controlling Macs with Remmina](remote-access.md#controlling-macs-with-remmina) for macOS Screen Sharing setup, passthrough details, and the optional `moonlight-qt` + Sunshine alternative.
 
 ## iMessage and session restoration
 

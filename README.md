@@ -366,7 +366,8 @@ Omarchy keeps its own desktop, tmux file, shell, and Super keybindings. Practice
 
 | Path | Why it is not already in Omarchy |
 |---|---|
-| `packages/hypr/.config/hypr/input.lua` | Trackpad choices that differ from Omarchy's defaults: tap-to-click, three-finger drag, faster pointer, slower page scrolling, and four-finger left and right to focus the previous and next workspace |
+| `packages/hypr/.config/hypr/input.lua` | Trackpad choices that differ from Omarchy's defaults: tap-to-click, three-finger drag, faster pointer, slower page scrolling, and four-finger left and right to focus the previous and next workspace; also loads `hypr.passthrough` |
+| `packages/hypr/.config/hypr/passthrough.lua` | `Super+F12` Hyprland `passthrough` submap toggle so local `Super` shortcuts do not intercept Mac Command chords while Remmina is focused (issue #173) |
 | `keyd/default.conf` | Default Caps Lock behavior: tap = Escape, hold = Control, via keyd |
 | `packages.txt` | Optional aarch64 packages that are not part of the Omarchy install |
 | `git/config.local.example` | Placeholder for a name and email. Not applied |

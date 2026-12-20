@@ -106,6 +106,18 @@ After desktop login and Tailscale enrollment, the listener should show only the 
 
 To turn sharing off, run `systemctl --user disable --now groundwork-screen-share.service` and use `--without-screen-sharing` on later installer runs. Local credentials remain for recovery; remove only the private config if you deliberately want to discard them. The service and helper use Groundwork-specific names and do not replace an existing generic WayVNC config.
 
+## Controlling Macs with Remmina
+
+In the other direction—controlling a remote Mac from this Omarchy machine—setup installs `remmina` and `libvncserver` from Arch Linux ARM `extra` (`omarchy pkg add remmina` and `omarchy pkg add libvncserver`). `libvncserver` supplies the VNC client library Remmina's VNC plugin requires.
+
+1. On each target Mac, enable macOS Screen Sharing in **System Settings → General → Sharing → Screen Sharing**. macOS listens on TCP 5900. Keep that port off public networks and connect over your personal Tailscale tailnet.
+2. On Omarchy, open **Remmina** from `Super+Space`, choose protocol **VNC**, and enter `<mac-tailscale-name>:5900` (the Mac's Tailscale MagicDNS name or Tailscale IPv4 address). Sign in with the macOS user account when prompted.
+3. While Remmina is focused, press `Super+F12` to enter Hyprland's `passthrough` submap. Local Hyprland `Super` shortcuts pause so Command and system shortcuts go straight to the remote Mac instead of being intercepted locally. Press `Super+F12` again to exit passthrough and return to Omarchy's normal keymap. (From a terminal, `hyprctl dispatch 'hl.dsp.submap("reset")'` exits passthrough if needed.)
+
+`groundwork-doctor` checks read-only that `remmina`, its VNC plugin (`/usr/lib/remmina/plugins/remmina-plugin-vnc.so`), and `libvncserver` (`/usr/lib/libvncclient.so*`) are installed.
+
+For lower latency or higher frame rates (video, animation, or heavy scrolling), `moonlight-qt` on Omarchy paired with Sunshine on the Mac is an optional higher-FPS alternative outside this default VNC setup.
+
 ## Update and recover
 
 `omarchy update` owns the Arch Tailscale package; Git updates only this configuration layer. Use `sudo journalctl -u tailscaled -b` for daemon errors, then check sign-in, device approval, DNS settings, key expiry, and the effective tailnet policy. Avoid changing those through your only remote connection. Disabling inbound Tailscale SSH uses `sudo tailscale set --ssh=false`; it does not disable ordinary SSH or Tailscale networking.

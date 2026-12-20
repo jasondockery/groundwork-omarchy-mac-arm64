@@ -44,6 +44,7 @@ class HostToolsTests(unittest.TestCase):
         self.stub('agy', '#!/bin/sh\nif [ "$1" = --version ]; then echo 1.5.12; exit 0; fi\nexit 0\n')
         self.stub('rex', '#!/bin/sh\nif [ "$1" = version ]; then echo "rex 0.1.0"; exit 0; fi\nexit 0\n')
         self.stub('little-arms', '#!/bin/sh\nexit 0\n')
+        self.stub('remmina', '#!/bin/sh\nexit 0\n')
         home = self.root / 'home'
         home.mkdir()
         rex_cfg = home / '.config/rex/init.lua'
@@ -51,6 +52,12 @@ class HostToolsTests(unittest.TestCase):
         rex_cfg.write_text('-- fixture\n')
         system = self.root / 'system'
         test_tmp_on_disk.seed_system(system)
+        vnc_plugin = system / 'usr/lib/remmina/plugins/remmina-plugin-vnc.so'
+        vnc_plugin.parent.mkdir(parents=True, exist_ok=True)
+        vnc_plugin.write_bytes(b'\x7fELF' + bytes(16))
+        vnc_lib = system / 'usr/lib/libvncclient.so.1'
+        vnc_lib.parent.mkdir(parents=True, exist_ok=True)
+        vnc_lib.write_bytes(b'\x7fELF' + bytes(16))
         test_tmp_on_disk.fake_systemctl(self.bin)
         self.environ = {
             'PATH': str(self.bin), 'HOME': str(home), 'GROUNDWORK_TESTING': '1',
@@ -117,7 +124,8 @@ class HostToolsTests(unittest.TestCase):
         self.assertEqual(text, 'Host tools: ok (lsof, ps -o lstart=, rg, jq, shellcheck, ssh, git)\n'
                                f'Temp storage: ok ({TEMP_OK})\n'
                                'Antigravity: ok (agy 1.5.12)\n'
-                               'Rex: ok (rex 0.1.0, little-arms)\n' + self.storage_ok())
+                               'Rex: ok (rex 0.1.0, little-arms)\n'
+                               'Remmina: ok (remmina, VNC plugin, libvncserver)\n' + self.storage_ok())
         self.assertEqual(self.doctor('--brief'), (0, ''))
 
     def test_each_missing_tool_names_its_install_line(self):
@@ -153,6 +161,7 @@ class HostToolsTests(unittest.TestCase):
                                f'Temp storage: ok ({TEMP_OK})\n'
                                'Antigravity: ok (agy 1.5.12)\n'
                                'Rex: ok (rex 0.1.0, little-arms)\n'
+                               'Remmina: ok (remmina, VNC plugin, libvncserver)\n'
                                + self.storage_ok())
 
     def test_several_missing_tools_are_each_listed(self):
@@ -219,15 +228,21 @@ class HostToolsTests(unittest.TestCase):
                                  capture_output=True, text=True, timeout=10)
         self.assertEqual(unknown.returncode, 2, unknown.stderr)
         self.assertNotIn('Traceback', unknown.stderr)
+        alone_env = {
+            'PATH': str(self.bin),
+            'HOME': self.environ['HOME'],
+            'GROUNDWORK_TESTING': '1',
+            'GROUNDWORK_TEST_ROOT': str(self.root / 'system'),
+        }
         check = subprocess.run([sys.executable, str(script)],
-                               env={'PATH': str(self.bin), 'HOME': self.environ['HOME']},
+                               env=alone_env,
                                capture_output=True, text=True, timeout=10)
         self.assertEqual(check.returncode, 1, check.stderr)
         self.assertIn('groundwork-storage.py is missing from this checkout.', check.stdout)
         self.assertIn('groundwork-tmp.py is missing from this checkout.', check.stdout)
         self.assertNotIn('Traceback', check.stderr)
         brief = subprocess.run([sys.executable, str(script), '--brief'],
-                               env={'PATH': str(self.bin), 'HOME': self.environ['HOME']},
+                               env=alone_env,
                                capture_output=True, text=True, timeout=10)
         self.assertEqual(brief.returncode, 0, brief.stderr)
         self.assertEqual(brief.stdout, 'Temp storage: groundwork-tmp.py is missing from this checkout.\n'
@@ -422,6 +437,51 @@ class HostToolsTests(unittest.TestCase):
                 self.assertIn('`thread` object store', text)
                 self.assertIn('`catalog` object store', text)
                 self.assertIn('Never** delete the whole `t3code:connection-runtime` database', text)
+
+    def test_remmina_missing_is_reported_with_install_command(self):
+        (self.bin / 'remmina').unlink()
+        status, text = self.doctor()
+        self.assertEqual(status, 1)
+        self.assertIn('Remmina: 1 problem\n', text)
+        self.assertIn('remmina is missing (remmina). Install it with: omarchy pkg add remmina', text)
+        brief_status, brief_text = self.doctor('--brief')
+        self.assertEqual(brief_status, 0)
+        self.assertEqual(
+            brief_text.splitlines(),
+            ['Remmina: remmina is missing (remmina). Install it with: omarchy pkg add remmina'],
+        )
+
+    def test_remmina_missing_vnc_plugin_is_reported(self):
+        (self.root / 'system/usr/lib/remmina/plugins/remmina-plugin-vnc.so').unlink()
+        status, text = self.doctor()
+        self.assertEqual(status, 1)
+        self.assertIn('Remmina: 1 problem\n', text)
+        self.assertIn('Remmina VNC plugin (/usr/lib/remmina/plugins/remmina-plugin-vnc.so) is missing', text)
+        self.assertIn('omarchy pkg add remmina', text)
+
+    def test_remmina_missing_libvncserver_is_reported(self):
+        (self.root / 'system/usr/lib/libvncclient.so.1').unlink()
+        status, text = self.doctor()
+        self.assertEqual(status, 1)
+        self.assertIn('Remmina: 1 problem\n', text)
+        self.assertIn('libvncserver is missing (/usr/lib/libvncclient.so* not found; needed by Remmina VNC)', text)
+        self.assertIn('omarchy pkg add libvncserver', text)
+
+    def test_remmina_doctor_is_read_only_and_never_executes_remmina(self):
+        marker = self.root / 'remmina-ran'
+        self.stub('remmina', f'#!/bin/sh\ntouch {json_quote(str(marker))}\nexit 99\n')
+        status, text = self.doctor()
+        self.assertEqual(status, 0)
+        self.assertIn('Remmina: ok (remmina, VNC plugin, libvncserver)\n', text)
+        self.assertFalse(marker.exists())
+
+    def test_remmina_refuses_test_root_without_testing_flag(self):
+        env = dict(self.environ)
+        env.pop('GROUNDWORK_TESTING', None)
+        problems, summary = doctor.remmina_report(env)
+        self.assertEqual(summary, '')
+        self.assertEqual(len(problems), 1)
+        self.assertIn('GROUNDWORK_TEST_ROOT is a test-only variable', problems[0])
 
 
 def json_quote(text):

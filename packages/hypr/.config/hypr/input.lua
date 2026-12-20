@@ -32,3 +32,8 @@ hl.gesture({ fingers = 4, direction = "left", action = "unset" })
 hl.gesture({ fingers = 4, direction = "right", action = "unset" })
 hl.gesture({ fingers = 4, direction = "left", action = function() hl.dispatch(hl.dsp.focus({ workspace = "r-1" })) end })
 hl.gesture({ fingers = 4, direction = "right", action = function() hl.dispatch(hl.dsp.focus({ workspace = "r+1" })) end })
+
+-- Load the remote-control passthrough submap (SUPER+F12) stowed alongside
+-- this file so local Hyprland Super shortcuts do not intercept Command/system
+-- chords meant for a remote Mac while Remmina is focused (issue #173).
+require("hypr.passthrough")
