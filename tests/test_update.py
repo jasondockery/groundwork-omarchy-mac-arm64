@@ -926,6 +926,46 @@ python3 "{self.source}/scripts/groundwork-update.py" register "{self.source}" 1 
         self.assertFalse(self.input.is_symlink())
         self.assertEqual(self.input.read_bytes(), template.read_bytes())
 
+    def test_managed_files_protects_local_passthrough_override(self):
+        saved = json.loads(self.config.read_text())
+        target = self.home / '.config/hypr/passthrough.lua'
+        template = self.source / 'packages/hypr/.config/hypr/passthrough.lua'
+
+        # Pre-#173 checkouts lack the template, so managed_files skips passthrough.lua.
+        target.write_text('-- pre-173 file\n')
+        updater.managed_files(saved, self.source)
+        target.unlink()
+
+        # Add passthrough.lua to the checkout.
+        (self.seed / 'packages/hypr/.config/hypr/passthrough.lua').write_text('-- passthrough template\n')
+        self.commit(self.seed)
+        self.command('git', '-C', str(self.seed), 'push', 'origin', 'main')
+        self.git('pull', '--ff-only', 'origin', 'main')
+
+        # Absent target is allowed (upgrade before stow runs).
+        updater.managed_files(saved, self.source)
+
+        # Symlink to checkout template is allowed.
+        target.symlink_to(template)
+        updater.managed_files(saved, self.source)
+
+        # Matching regular copy is allowed.
+        target.unlink()
+        target.write_bytes(template.read_bytes())
+        updater.managed_files(saved, self.source)
+
+        # Local override blocks update('layer') and is preserved.
+        target.write_text('-- local passthrough override\n')
+        with self.assertRaisesRegex(updater.UpdateError, 'passthrough.*local override'):
+            updater.update('layer')
+        self.assertEqual(target.read_text(), '-- local passthrough override\n')
+
+        # Broken or foreign symlink also blocks managed_files.
+        target.unlink()
+        target.symlink_to(self.home / 'nonexistent-passthrough.lua')
+        with self.assertRaisesRegex(updater.UpdateError, 'passthrough.*local override'):
+            updater.managed_files(saved, self.source)
+
     def test_help_and_invalid_arguments_run_no_commands_or_writes(self):
         before = self.config.read_bytes()
         with patch.object(updater, 'run', side_effect=AssertionError('unexpected command')):

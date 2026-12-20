@@ -2292,6 +2292,12 @@ def managed_files(value, source):
     expected = source / 'packages/hypr/.config/hypr/input.lua'
     if not input_override_matches_template(target, expected):
         raise UpdateError('The Hyprland input override no longer links to this checkout. Preserve your local override and reconcile it before updating.')
+    passthrough_expected = source / 'packages/hypr/.config/hypr/passthrough.lua'
+    passthrough_target = Path.home() / '.config/hypr/passthrough.lua'
+    if (passthrough_expected.is_file()
+            and (passthrough_target.exists() or passthrough_target.is_symlink())
+            and not input_override_matches_template(passthrough_target, passthrough_expected)):
+        raise UpdateError('The Hyprland passthrough override no longer links to this checkout. Preserve your local override and reconcile it before updating.')
     if value['keyd'] and value.get('keyd_sha256'):
         installed = KEYD_CONFIG
         allowed = {value['keyd_sha256']}

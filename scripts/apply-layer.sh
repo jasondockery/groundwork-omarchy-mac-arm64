@@ -985,22 +985,7 @@ privileged_changes_needed() {
   if command -v chromium >/dev/null; then
     chromium_extension_current || return 0
   fi
-  # Remmina VNC client for controlling remote Macs over Tailscale (issue #173).
-# Both remmina and libvncserver ship in Arch Linux ARM extra (aarch64).
-install_remmina() {
-  install_package remmina
-  if [[ $updating -eq 0 ]] || ! remmina_vnc_lib_present; then
-    omarchy pkg add libvncserver
-    if ! remmina_vnc_lib_present; then
-      echo "libvncserver is still unavailable after omarchy pkg add. The helper may skip packages absent from the current feed." >&2
-      echo "Update Omarchy and its package feed, resolve the package error, then rerun ./install.sh." >&2
-      exit 1
-    fi
-  fi
-}
-install_remmina
-
-if [[ $with_screen_sharing -eq 1 ]]; then
+  if [[ $with_screen_sharing -eq 1 ]]; then
     command -v wayvnc >/dev/null || return 0
     if command -v ufw >/dev/null; then
       screen_share_rule_current || return 0
@@ -2869,7 +2854,7 @@ if [[ $with_tailscale -eq 1 ]]; then
 fi
 echo "Verify the setup using the first-run checklist in README.md."
 if [[ $antigravity_bound -eq 1 ]]; then
-  echo "Git and SSH account settings were left alone. The one desktop binding added here is Super+Shift+V for Antigravity."
+  echo "Git and SSH account settings were left alone. Desktop bindings added here are Super+F12 for remote passthrough and Super+Shift+V for Antigravity."
 else
-  echo "Git, SSH account settings, and Omarchy desktop bindings were left alone."
+  echo "Git and SSH account settings were left alone. The desktop binding added here is Super+F12 for remote passthrough."
 fi

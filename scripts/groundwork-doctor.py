@@ -290,7 +290,7 @@ def remmina_report(environ):
         if not plugin.is_file():
             problems.append(
                 'Remmina VNC plugin (/usr/lib/remmina/plugins/remmina-plugin-vnc.so) is missing. '
-                'Reinstall it with: omarchy pkg add remmina'
+                'Reinstall it with: sudo pacman -S remmina'
             )
     if not _has_vnc_client_lib(root / REMMINA_VNC_LIB_DIR):
         problems.append(

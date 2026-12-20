@@ -457,7 +457,7 @@ class HostToolsTests(unittest.TestCase):
         self.assertEqual(status, 1)
         self.assertIn('Remmina: 1 problem\n', text)
         self.assertIn('Remmina VNC plugin (/usr/lib/remmina/plugins/remmina-plugin-vnc.so) is missing', text)
-        self.assertIn('omarchy pkg add remmina', text)
+        self.assertIn('sudo pacman -S remmina', text)
 
     def test_remmina_missing_libvncserver_is_reported(self):
         (self.root / 'system/usr/lib/libvncclient.so.1').unlink()
