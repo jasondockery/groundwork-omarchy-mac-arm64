@@ -36,4 +36,7 @@ hl.gesture({ fingers = 4, direction = "right", action = function() hl.dispatch(h
 -- Load the remote-control passthrough submap (SUPER+F12) stowed alongside
 -- this file so local Hyprland Super shortcuts do not intercept Command/system
 -- chords meant for a remote Mac while Remmina is focused (issue #173).
-require("hypr.passthrough")
+-- Skip only a missing module so an update interrupted before stow does not
+-- abort the rest of Hyprland's config; still propagate syntax/runtime errors.
+local ok, err = pcall(require, "hypr.passthrough")
+if not ok and not tostring(err):find("module 'hypr.passthrough' not found", 1, true) then error(err, 0) end

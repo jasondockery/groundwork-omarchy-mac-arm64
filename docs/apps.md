@@ -177,7 +177,7 @@ After editing `~/.config/rex/init.lua`, apply changes with `rex config reload`. 
 
 Setup installs [Remmina](https://remmina.org/) (`remmina`) and `libvncserver` from Arch Linux ARM `extra` via `omarchy pkg add` so you can control remote Macs over Tailscale using macOS Screen Sharing. Open **Remmina** from `Super+Space`, select **VNC**, and connect to `<mac-tailscale-name>:5900`. Press `Super+F12` to toggle Hyprland's `passthrough` submap while Remmina is focused so local `Super` bindings do not intercept Mac Command shortcuts; press `Super+F12` again to return to Omarchy's keymap.
 
-`omarchy update` updates both packages. To remove them later, run `omarchy pkg drop remmina libvncserver`. Follow [Controlling Macs with Remmina](remote-access.md#controlling-macs-with-remmina) for macOS Screen Sharing setup, passthrough details, and the optional `moonlight-qt` + Sunshine alternative.
+`omarchy update` updates both packages. There is currently no opt-out flag: `./install.sh` and `update-all` reinstall `remmina` and `libvncserver` when missing, so running `omarchy pkg drop remmina libvncserver` alone does not last across the next setup or update run. Follow [Controlling Macs with Remmina](remote-access.md#controlling-macs-with-remmina) for macOS Screen Sharing setup, passthrough details, and the optional `moonlight-qt` + Sunshine alternative.
 
 ## iMessage and session restoration
 

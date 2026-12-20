@@ -44,7 +44,10 @@ class InputOverrideTests(unittest.TestCase):
         self.assertNotIn('direction = "down"', self.text)
 
     def test_input_loads_passthrough_override(self):
-        self.assertIn('require("hypr.passthrough")', self.text)
+        self.assertIn('pcall(require, "hypr.passthrough")', self.text)
+        self.assertIn("module 'hypr.passthrough' not found", self.text)
+        self.assertIn('error(err, 0)', self.text)
+        self.assertNotIn('require("hypr.passthrough")', self.text)
 
 
 class PassthroughOverrideTests(unittest.TestCase):
