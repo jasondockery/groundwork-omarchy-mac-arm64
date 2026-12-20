@@ -26,6 +26,9 @@ Checks:
   rex         rex server/CLI, little-arms desktop client, ~/.config/rex/init.lua,
               and the user systemd service when systemd --user is active (issue 164).
               `--without-rex` skips this check.
+  remmina     remmina binary, its VNC plugin (/usr/lib/remmina/plugins/remmina-plugin-vnc.so),
+              and libvncserver (/usr/lib/libvncclient.so*) for controlling remote Macs
+              over Tailscale (issue #173). Read-only; never launches remmina.
   t3 code     read-only aggregate disk usage of ~/.config/t3code-v2/IndexedDB
               without opening the database (issue #170). Warns when it exceeds
               512 MiB and points to the safe `thread` object store recovery step.
@@ -74,6 +77,9 @@ AGY_RECOMMENDED = (1, 5, 12)
 AGY_PROBE_SECONDS = 5
 AGY_VERSION = re.compile(r'(\d+)\.(\d+)\.(\d+)')
 T3_INDEXEDDB_WARN_BYTES = 512 * 1024 * 1024
+REMMINA_VNC_PLUGIN = Path('usr/lib/remmina/plugins/remmina-plugin-vnc.so')
+REMMINA_VNC_LIB_DIR = Path('usr/lib')
+REMMINA_VNC_LIB_GLOB = 'libvncclient.so*'
 
 
 def load_storage():
@@ -247,6 +253,55 @@ def rex_report(environ):
     return module.report(environ)
 
 
+def remmina_system_root(environ):
+    """GROUNDWORK_TEST_ROOT relocates system paths, only with GROUNDWORK_TESTING=1."""
+    relocated = environ.get('GROUNDWORK_TEST_ROOT')
+    if not relocated:
+        return Path('/')
+    if environ.get('GROUNDWORK_TESTING') != '1':
+        return None
+    return Path(relocated)
+
+
+def _has_vnc_client_lib(lib_dir):
+    """True when libvncclient.so* exists as a file under lib_dir."""
+    if not lib_dir.is_dir():
+        return False
+    try:
+        for candidate in lib_dir.glob(REMMINA_VNC_LIB_GLOB):
+            if candidate.is_file():
+                return True
+    except OSError:
+        return False
+    return False
+
+
+def remmina_report(environ):
+    """(problems, summary) for Remmina and its VNC backend (issue #173). Read-only."""
+    root = remmina_system_root(environ)
+    if root is None:
+        return (['GROUNDWORK_TEST_ROOT is a test-only variable. Unset it and rerun.'], '')
+    problems = []
+    remmina_bin = shutil.which('remmina', path=environ.get('PATH', ''))
+    if not remmina_bin:
+        problems.append('remmina is missing (remmina). Install it with: omarchy pkg add remmina')
+    else:
+        plugin = root / REMMINA_VNC_PLUGIN
+        if not plugin.is_file():
+            problems.append(
+                'Remmina VNC plugin (/usr/lib/remmina/plugins/remmina-plugin-vnc.so) is missing. '
+                'Reinstall it with: sudo pacman -S remmina'
+            )
+    if not _has_vnc_client_lib(root / REMMINA_VNC_LIB_DIR):
+        problems.append(
+            'libvncserver is missing (/usr/lib/libvncclient.so* not found; needed by Remmina VNC). '
+            'Install it with: omarchy pkg add libvncserver'
+        )
+    if problems:
+        return (problems, '')
+    return ([], 'remmina, VNC plugin, libvncserver')
+
+
 def _human_bytes(n):
     value = float(n)
     for unit in ('B', 'KiB', 'MiB', 'GiB'):
@@ -359,6 +414,7 @@ def main(argv=None, environ=None):
     rex = rex_report(environ)
     if rex is not None:
         sections.append(('Rex', *rex))
+    sections.append(('Remmina', *remmina_report(environ)))
     t3_indexeddb = t3_indexeddb_report(environ)
     if t3_indexeddb is not None:
         sections.append(('T3 Code', *t3_indexeddb))

@@ -5,6 +5,7 @@ import unittest
 
 REPO = Path(__file__).resolve().parents[1]
 INPUT = REPO / 'packages/hypr/.config/hypr/input.lua'
+PASSTHROUGH = REPO / 'packages/hypr/.config/hypr/passthrough.lua'
 
 
 class InputOverrideTests(unittest.TestCase):
@@ -41,3 +42,32 @@ class InputOverrideTests(unittest.TestCase):
         self.assertNotIn('hl.dsp.window.move', self.text)
         self.assertNotIn('direction = "up"', self.text)
         self.assertNotIn('direction = "down"', self.text)
+
+    def test_input_loads_passthrough_override(self):
+        self.assertIn('pcall(require, "hypr.passthrough")', self.text)
+        self.assertIn("module 'hypr.passthrough' not found", self.text)
+        self.assertIn('error(err, 0)', self.text)
+        self.assertNotIn('require("hypr.passthrough")', self.text)
+
+
+class PassthroughOverrideTests(unittest.TestCase):
+    def setUp(self):
+        self.text = PASSTHROUGH.read_text()
+
+    def test_documents_why_override_exists(self):
+        self.assertIn('/usr/share/omarchy/default/hypr', self.text)
+        self.assertIn('Remmina', self.text)
+        self.assertIn('Super', self.text)
+        self.assertIn('Command', self.text)
+
+    def test_defines_super_f12_passthrough_submap_toggle(self):
+        self.assertIn('hl.bind("SUPER + F12", hl.dsp.submap("passthrough")', self.text)
+        self.assertIn('description = "Toggle remote passthrough"', self.text)
+        self.assertIn('hl.define_submap("passthrough", function()', self.text)
+        self.assertIn('hl.bind("SUPER + F12", hl.dsp.submap("reset")', self.text)
+        self.assertIn('description = "Exit remote passthrough"', self.text)
+        self.assertIn('end)', self.text)
+        # Override-only: no unrelated Hyprland config blocks or legacy .conf syntax.
+        self.assertNotIn('hl.config(', self.text)
+        self.assertNotIn('hl.unbind(', self.text)
+        self.assertNotIn('bindd =', self.text)

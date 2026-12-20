@@ -733,6 +733,21 @@ elif name == 'omarchy':
         dest = root / 'usr/lib/lv2/lsp-plugins.lv2'
         dest.mkdir(parents=True, exist_ok=True)
         (dest / 'manifest.ttl').write_text('# fixture\\n')
+    if args[:3] == ['pkg', 'add', 'remmina']:
+        if os.environ.get('FIXTURE_REMMINA_SKIP_BIN') != '1':
+            target = root / 'bin' / 'remmina'
+            if not target.exists():
+                target.symlink_to(root / 'bin' / 'stub')
+            plugin = root / 'usr/lib/remmina/plugins/remmina-plugin-vnc.so'
+            plugin.parent.mkdir(parents=True, exist_ok=True)
+            if not plugin.exists():
+                plugin.write_bytes(b'\\x7fELF' + bytes(16))
+    if args[:3] == ['pkg', 'add', 'libvncserver']:
+        if os.environ.get('FIXTURE_LIBVNCSERVER_SKIP_LIB') != '1':
+            lib = root / 'usr/lib/libvncclient.so.1'
+            lib.parent.mkdir(parents=True, exist_ok=True)
+            if not lib.exists():
+                lib.write_bytes(b'\\x7fELF' + bytes(16))
     if args[:2] == ['pkg', 'add'] and os.environ.get('FIXTURE_MATERIALIZE_ADDED') == '1' and len(args) > 2:
         mapping = {'openssh': 'ssh', 'cursor-bin': 'cursor', 'libnotify': 'notify-send', 'wl-clipboard': 'wl-copy', 'xdg-utils': 'xdg-open'}
         executable = mapping.get(args[2], args[2])
@@ -2636,6 +2651,9 @@ raise SystemExit(os.WEXITSTATUS(status))
             "T3 Code's Antigravity provider is enabled with binaryPath pinned to that agy",
             result.stdout)
         self.assertIn('Super+Shift+V focuses it after Hyprland loads the binding', result.stdout)
+        self.assertIn(
+            'Desktop bindings added here are Super+F12 for remote passthrough and Super+Shift+V for Antigravity.',
+            result.stdout)
         self.assertNotIn('antigravity', json.loads(
             (self.root / 'home/.config/groundwork/omarchy.json').read_text()))
 
@@ -2803,7 +2821,7 @@ raise SystemExit(os.WEXITSTATUS(status))
         self.assertIn('symlink', result.stderr)
         self.assertNotIn('Super+Shift+V', result.stdout)
         self.assertIn('key binding was not applied', result.stderr)
-        self.assertIn('Omarchy desktop bindings were left alone', result.stdout)
+        self.assertIn('The desktop binding added here is Super+F12 for remote passthrough.', result.stdout)
         self.assertNotIn('binding added here is Super+Shift+V', result.stdout)
 
     def test_unmappable_agy_is_dropped_and_not_pinned(self):
@@ -2894,6 +2912,95 @@ raise SystemExit(os.WEXITSTATUS(status))
         saved = json.loads((self.root / 'home/.config/groundwork/omarchy.json').read_text())
         self.assertIs(saved['rex'], False)
         self.assertIn('Skipped Rex setup', result.stdout)
+
+    def test_default_install_adds_remmina_libvncserver_and_stows_passthrough(self):
+        result = self.run_install('--without-keyd', '--without-screen-sharing')
+        calls = self.calls()
+        self.assertIn(['omarchy', 'pkg', 'add', 'remmina'], calls)
+        self.assertIn(['omarchy', 'pkg', 'add', 'libvncserver'], calls)
+        self.assertLess(
+            calls.index(['omarchy', 'pkg', 'add', 'remmina']),
+            calls.index(['omarchy', 'pkg', 'add', 'libvncserver']),
+        )
+        self.assertTrue((self.root / 'usr/lib/libvncclient.so.1').is_file())
+        passthrough = self.root / 'home/.config/hypr/passthrough.lua'
+        self.assertTrue(passthrough.is_symlink())
+        self.assertEqual(passthrough.resolve(), REPO / 'packages/hypr/.config/hypr/passthrough.lua')
+        self.assertIn('Super+F12 for remote passthrough', result.stdout)
+
+    def test_remmina_update_skips_packages_when_present_and_installs_when_missing(self):
+        self.prepare_routine_update('--without-keyd', '--without-screen-sharing')
+        result = self.run_update()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn('command not found', result.stderr)
+        self.assertIn('sudo was not used', result.stdout)
+        calls = self.calls()
+        self.assertFalse(any(call[0] == 'sudo' for call in calls))
+        self.assertNotIn(['omarchy', 'pkg', 'add', 'remmina'], calls)
+        self.assertNotIn(['omarchy', 'pkg', 'add', 'libvncserver'], calls)
+
+        # Removing libvncclient.so.1 requires sudo on --update and reinstalls only libvncserver.
+        (self.root / 'usr/lib/libvncclient.so.1').unlink()
+        (self.root / 'calls.jsonl').unlink()
+        self.env['FIXTURE_SUDO_CACHED'] = '0'
+        blocked = subprocess.run(
+            ['python3', str(REPO / 'scripts/groundwork-update.py'), 'setup', str(REPO), '--update'],
+            env=self.env, capture_output=True, text=True, timeout=30, start_new_session=True,
+        )
+        self.assertNotEqual(blocked.returncode, 0, blocked.stdout + blocked.stderr)
+        self.assertNotIn('command not found', blocked.stderr)
+        self.assertIn('no terminal is available', blocked.stderr)
+        self.assertNotIn(['omarchy', 'pkg', 'add', 'libvncserver'], self.calls())
+
+        (self.root / 'calls.jsonl').unlink()
+        self.env['FIXTURE_SUDO_CACHED'] = '1'
+        result = self.run_update()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn('command not found', result.stderr)
+        self.assertNotIn('sudo was not used', result.stdout)
+        calls = self.calls()
+        self.assertNotIn(['omarchy', 'pkg', 'add', 'remmina'], calls)
+        self.assertIn(['omarchy', 'pkg', 'add', 'libvncserver'], calls)
+        self.assertTrue((self.root / 'usr/lib/libvncclient.so.1').is_file())
+
+        # Removing remmina (with libvncclient.so.1 present) requires sudo on --update
+        # and reinstalls only remmina.
+        (self.bin / 'remmina').unlink()
+        (self.root / 'calls.jsonl').unlink()
+        self.env['FIXTURE_SUDO_CACHED'] = '0'
+        blocked = subprocess.run(
+            ['python3', str(REPO / 'scripts/groundwork-update.py'), 'setup', str(REPO), '--update'],
+            env=self.env, capture_output=True, text=True, timeout=30, start_new_session=True,
+        )
+        self.assertNotEqual(blocked.returncode, 0, blocked.stdout + blocked.stderr)
+        self.assertNotIn('command not found', blocked.stderr)
+        self.assertIn('no terminal is available', blocked.stderr)
+        self.assertNotIn(['omarchy', 'pkg', 'add', 'remmina'], self.calls())
+
+        (self.root / 'calls.jsonl').unlink()
+        self.env['FIXTURE_SUDO_CACHED'] = '1'
+        result = self.run_update()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn('command not found', result.stderr)
+        self.assertNotIn('sudo was not used', result.stdout)
+        calls = self.calls()
+        self.assertIn(['omarchy', 'pkg', 'add', 'remmina'], calls)
+        self.assertNotIn(['omarchy', 'pkg', 'add', 'libvncserver'], calls)
+        self.assertTrue((self.bin / 'remmina').exists())
+
+    def test_missing_remmina_after_pkg_add_fails_setup(self):
+        self.env['FIXTURE_REMMINA_SKIP_BIN'] = '1'
+        result = self.run_install('--without-keyd', '--without-screen-sharing', success=False)
+        self.assertIn('remmina is still unavailable after omarchy pkg add', result.stderr)
+        calls = self.calls()
+        self.assertNotIn(['omarchy', 'pkg', 'add', 'libvncserver'], calls)
+        self.assertFalse(any(call[0] in ('stow', 'hyprctl') for call in calls))
+
+    def test_missing_libvncserver_after_pkg_add_fails_setup(self):
+        self.env['FIXTURE_LIBVNCSERVER_SKIP_LIB'] = '1'
+        result = self.run_install('--without-keyd', '--without-screen-sharing', success=False)
+        self.assertIn('libvncserver is still unavailable after omarchy pkg add', result.stderr)
+        self.assertFalse(any(call[0] in ('stow', 'hyprctl') for call in self.calls()))
 
 
 if __name__ == '__main__':

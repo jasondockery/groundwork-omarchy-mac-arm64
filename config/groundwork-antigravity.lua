@@ -1,5 +1,6 @@
--- Groundwork Antigravity binding. This is the only Hyprland binding this
--- layer adds. Omarchy ships none for Antigravity (omacom/omarchy quattro
+-- Groundwork Antigravity binding. This is the only app-launcher Hyprland
+-- binding this layer adds (remote passthrough uses Super+F12 in
+-- passthrough.lua). Omarchy ships none for Antigravity (omacom/omarchy quattro
 -- default/hypr, checked 2026-11-27). SUPER+SHIFT+A is ChatGPT and
 -- SUPER+SHIFT+G is Signal in the global region, and SUPER+SHIFT+O is
 -- Obsidian, so this uses SUPER+SHIFT+V, which those binding files do not

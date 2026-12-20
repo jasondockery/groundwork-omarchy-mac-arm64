@@ -304,8 +304,8 @@ fi
 
 # Fail before installing packages or moving files when the checkout is incomplete.
 # The Bitwarden extension id and Brave policies are read from core, not a copy here.
-[[ -f "$root/keyd/default.conf" && -f "$root/packages/hypr/.config/hypr/input.lua" && -f "$root/scripts/seed-obsidian.py" && -f "$root/scripts/groundwork-screen-share.py" && -f "$root/scripts/groundwork-syncthing.py" && -f "$root/scripts/omarchy-plugins.py" && -f "$root/scripts/groundwork-node-pin.py" && -f "$root/scripts/groundwork-commit-guard.py" && -f "$root/scripts/groundwork-grep-threads.py" && -f "$root/scripts/groundwork-tmp.py" && -f "$root/scripts/groundwork-storage.py" && -f "$root/scripts/groundwork-antigravity.py" && -f "$root/scripts/groundwork-rex.py" && -f "$root/config/plocate-updatedb.service.d.conf" && -f "$root/config/groundwork-easyeffects.service" && -f "$root/config/groundwork-antigravity.lua" && -f "$root/config/rex-init.lua" && -f "$root/core/browser/brave.json" && ! -L "$root/core/browser/brave.json" ]] || {
-  echo "The checkout is incomplete: keyd config, Hyprland input override, Obsidian helper, Syncthing helper, plugin helper, Node pin helper, commit guard helper, grep threads helper, temp storage helper, storage helper, Antigravity helper, Rex helper, plocate drop-in, EasyEffects unit, Antigravity binding, Rex default config, or Brave spec is missing." >&2
+[[ -f "$root/keyd/default.conf" && -f "$root/packages/hypr/.config/hypr/input.lua" && -f "$root/packages/hypr/.config/hypr/passthrough.lua" && -f "$root/scripts/seed-obsidian.py" && -f "$root/scripts/groundwork-screen-share.py" && -f "$root/scripts/groundwork-syncthing.py" && -f "$root/scripts/omarchy-plugins.py" && -f "$root/scripts/groundwork-node-pin.py" && -f "$root/scripts/groundwork-commit-guard.py" && -f "$root/scripts/groundwork-grep-threads.py" && -f "$root/scripts/groundwork-tmp.py" && -f "$root/scripts/groundwork-storage.py" && -f "$root/scripts/groundwork-antigravity.py" && -f "$root/scripts/groundwork-rex.py" && -f "$root/config/plocate-updatedb.service.d.conf" && -f "$root/config/groundwork-easyeffects.service" && -f "$root/config/groundwork-antigravity.lua" && -f "$root/config/rex-init.lua" && -f "$root/core/browser/brave.json" && ! -L "$root/core/browser/brave.json" ]] || {
+  echo "The checkout is incomplete: keyd config, Hyprland input override, Hyprland passthrough override, Obsidian helper, Syncthing helper, plugin helper, Node pin helper, commit guard helper, grep threads helper, temp storage helper, storage helper, Antigravity helper, Rex helper, plocate drop-in, EasyEffects unit, Antigravity binding, Rex default config, or Brave spec is missing." >&2
   exit 1
 }
 
@@ -613,6 +613,12 @@ easyeffects_legacy_restart_marker=${XDG_STATE_HOME:-$HOME/.local/state}/groundwo
 easyeffects_plugins_present() {
   local dir="$test_root/usr/lib/lv2"
   [[ -d "$dir" ]] && compgen -G "$dir/*lsp*" >/dev/null
+}
+# Remmina VNC client (issue #173). libvncserver has no command; it provides
+# /usr/lib/libvncclient.so* so Remmina's VNC plugin can load.
+remmina_vnc_lib_present() {
+  local dir="$test_root/usr/lib"
+  [[ -d "$dir" ]] && compgen -G "$dir/libvncclient.so*" >/dev/null
 }
 easyeffects_unit_current() {
   [[ -f $easyeffects_unit && ! -L $easyeffects_unit ]] && cmp -s "$easyeffects_unit_src" "$easyeffects_unit"
@@ -943,6 +949,9 @@ privileged_changes_needed() {
   for executable in cursor herdr syncthing obsidian bw readelf lsof; do
     command -v "$executable" >/dev/null || return 0
   done
+  # Remmina VNC client and its libvncserver backend (issue #173).
+  command -v remmina >/dev/null || return 0
+  remmina_vnc_lib_present || return 0
   tmp_mask_needed && return 0
   # FreeTube is a user Flatpak, so a missing flatpak package still needs
   # administrator permission even when a native Bitwarden desktop is present.
@@ -1928,6 +1937,21 @@ fi
 
 python3 "$root/scripts/seed-obsidian.py" "${GROUNDWORK_OBSIDIAN_VAULT:-$HOME/Documents/Obsidian/my_obsidian_vault}"
 
+# Remmina VNC client for controlling remote Macs over Tailscale (issue #173).
+# Both remmina and libvncserver ship in Arch Linux ARM extra (aarch64).
+install_remmina() {
+  install_package remmina
+  if [[ $updating -eq 0 ]] || ! remmina_vnc_lib_present; then
+    omarchy pkg add libvncserver
+    if ! remmina_vnc_lib_present; then
+      echo "libvncserver is still unavailable after omarchy pkg add. The helper may skip packages absent from the current feed." >&2
+      echo "Update Omarchy and its package feed, resolve the package error, then rerun ./install.sh." >&2
+      exit 1
+    fi
+  fi
+}
+install_remmina
+
 if [[ $with_screen_sharing -eq 1 ]]; then
   install_package wayvnc
   python3 "$root/scripts/groundwork-screen-share.py" configure
@@ -2830,7 +2854,7 @@ if [[ $with_tailscale -eq 1 ]]; then
 fi
 echo "Verify the setup using the first-run checklist in README.md."
 if [[ $antigravity_bound -eq 1 ]]; then
-  echo "Git and SSH account settings were left alone. The one desktop binding added here is Super+Shift+V for Antigravity."
+  echo "Git and SSH account settings were left alone. Desktop bindings added here are Super+F12 for remote passthrough and Super+Shift+V for Antigravity."
 else
-  echo "Git, SSH account settings, and Omarchy desktop bindings were left alone."
+  echo "Git and SSH account settings were left alone. The desktop binding added here is Super+F12 for remote passthrough."
 fi

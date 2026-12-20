@@ -571,6 +571,7 @@ class TableTests(unittest.TestCase):
         self.assertIn('tailscale', table['not_watched'])
         self.assertIn('antigravity', table['not_watched'])
         self.assertIn('little-arms', table['not_watched'])
+        self.assertIn('remmina', table['not_watched'])
         self.assertIn('rex', {app['id'] for app in table['apps']})
         self.assertNotIn('shellcheck', table['not_watched'])
 
