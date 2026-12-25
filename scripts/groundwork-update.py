@@ -2445,8 +2445,9 @@ def run_reports(source):
     except KeyboardInterrupt:
         report_note('Reports cancelled. The update itself had already finished.')
     except BrokenPipeError:
-        # The reader went away (for example `update-all | head`). Point stdout at
-        # /dev/null so Python's final flush does not exit 120.
+        # The output stream closed (for example during a resume-update hand-off
+        # from an older updater whose stdout was piped). Point stdout at /dev/null
+        # so Python's final flush does not exit 120.
         discard_stdout()
         report_note('Reports stopped: the output was closed. The update itself had already finished.')
     except Exception as error:  # noqa: BLE001 - reports never fail update-all
