@@ -660,8 +660,6 @@ elif name == 'omarchy-install-ai-cli':
         status = int(os.environ.get('FIXTURE_AI_CLI_INSTALL_STATUS', '0'))
         if status:
             sys.exit(status)
-        if os.environ.get('FIXTURE_AI_CLI_NO_BINARY') == '1':
-            sys.exit(0)
         target = root / 'bin' / agent
         if not target.exists():
             target.symlink_to(root / 'bin' / 'stub')
@@ -704,11 +702,10 @@ elif name == 'omarchy':
         status = int(os.environ.get('FIXTURE_AI_CLI_PKG_STATUS', '0'))
         if status:
             sys.exit(status)
-        if os.environ.get('FIXTURE_AI_CLI_NO_BINARY') != '1':
-            cmd = {'claude-code': 'claude', 'openai-codex': 'codex', 'opencode': 'opencode', 'grok-cli': 'grok'}[args[2]]
-            target = root / 'bin' / cmd
-            if not target.exists():
-                target.symlink_to(root / 'bin' / 'stub')
+        cmd = {'claude-code': 'claude', 'openai-codex': 'codex', 'opencode': 'opencode', 'grok-cli': 'grok'}[args[2]]
+        target = root / 'bin' / cmd
+        if not target.exists():
+            target.symlink_to(root / 'bin' / 'stub')
     if args[:2] == ['pkg', 'add'] and len(args) > 2 and args[2] in ('ollama', 'ollama-vulkan', 'vulkan-tools'):
         if args[2] == 'ollama':
             target = root / 'bin' / 'ollama'
@@ -1596,6 +1593,32 @@ raise SystemExit(os.WEXITSTATUS(status))
         self.assertIn('Setup continues without it', result.stderr)
         calls = self.calls()
         self.assertTrue(any(call[0] == 'stow' for call in calls))
+        self.assertNotIn(['mise', 'install', 'grok'], calls)
+
+    def test_failed_optional_agent_pkg_fallback_warns_and_continues(self):
+        (self.bin / 'omarchy-install-ai-cli').unlink()
+        (self.bin / 'grok').unlink()
+        self.env['FIXTURE_AI_CLI_PKG_STATUS'] = '1'
+        result = self.run_install('--without-antigravity')
+        calls = self.calls()
+        self.assertIn(['omarchy', 'pkg', 'add', 'grok-cli'], calls)
+        self.assertIn('grok-cli', result.stderr)
+        self.assertIn('Setup continues without it', result.stderr)
+        self.assertTrue(any(call[0] == 'stow' for call in calls))
+        self.assertNotIn(['mise', 'install', 'grok'], calls)
+
+    def test_update_skips_missing_optional_agent_without_privilege(self):
+        self.prepare_routine_update('--without-keyd', '--without-screen-sharing')
+        (self.bin / 'grok').unlink()
+        self.env['FIXTURE_SUDO_CACHED'] = '0'
+        result = self.run_update()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('sudo was not used', result.stdout)
+        self.assertNotIn('no terminal is available', result.stderr)
+        self.assertIn('Install it with: omarchy-install-ai-cli grok', result.stderr)
+        calls = self.calls()
+        self.assertNotIn(['omarchy-install-ai-cli', 'grok'], calls)
+        self.assertNotIn(['omarchy', 'pkg', 'add', 'grok-cli'], calls)
         self.assertNotIn(['mise', 'install', 'grok'], calls)
 
     def test_agent_account_dispatcher_with_underlying_binary_is_kept_untouched(self):

@@ -974,8 +974,10 @@ privileged_changes_needed() {
   local executable
   # Missing tools are installed through omarchy pkg add or Omarchy's installers.
   # readelf (binutils) is what update-all uses to check T3 Code builds.
-  # lsof is a default host tool (decision 0021). shellcheck is not listed: it is
-  # optional and never the reason for a sudo prompt (install_shellcheck).
+  # lsof is a default host tool (decision 0021). shellcheck and the optional
+  # provider CLIs (claude, codex, opencode, grok) are not listed: they are
+  # optional and never the reason for a sudo prompt (install_shellcheck,
+  # install_provider_cli).
   for executable in cursor herdr syncthing obsidian bw readelf lsof; do
     command -v "$executable" >/dev/null || return 0
   done
@@ -1291,6 +1293,15 @@ provider_package() {
 install_provider_cli() {
   local provider=$1 package
   package=$(provider_package "$provider") || return 1
+  if [[ $updating -eq 1 ]] && { [[ $needs_privilege -eq 0 ]] || ! sudo -n true 2>/dev/null; }; then
+    echo "$provider is missing. It was not installed because administrator permission was not already granted for this update." >&2
+    if command -v omarchy-install-ai-cli >/dev/null; then
+      echo "Install it with: omarchy-install-ai-cli $provider (or Install > AI > CLI)." >&2
+    else
+      echo "Install it with: omarchy-install-ai-cli $provider (or omarchy pkg add $package)." >&2
+    fi
+    return 0
+  fi
   if command -v omarchy-install-ai-cli >/dev/null; then
     if timeout --kill-after=5s 600 omarchy-install-ai-cli "$provider"; then
       hash -r
