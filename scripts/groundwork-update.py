@@ -2312,8 +2312,10 @@ def managed_files(value, source):
 
 
 def interactive_terminal():
-    # Same pair omarchy plugin update uses before it will show a diff.
-    return os.isatty(0) and os.isatty(1)
+    # Require stdin, stdout, and stderr on a terminal: omarchy plugin update
+    # checks stdin and stdout, and run() attaches /dev/tty only when stdin
+    # and stderr are terminals.
+    return os.isatty(0) and os.isatty(1) and os.isatty(2)
 
 
 def plugin_is_listed(raw, plugin_id):
@@ -2698,6 +2700,11 @@ def ffmpeg_shadow_hint():
 def update(scope, check=False):
     if platform.system() != 'Linux' or platform.machine() != 'aarch64' or not shutil.which('omarchy'):
         raise UpdateError('This updater requires Apple Silicon Omarchy. Use your platform entry point on other systems.')
+    if scope == 'all' and not check and not interactive_terminal():
+        raise UpdateError(
+            'update-all requires an interactive terminal because omarchy update prompts for confirmation. '
+            'Rerun update-all in an interactive terminal.'
+        )
     with transaction() as lock:
         value = settings()
         source = Path(value['source'])

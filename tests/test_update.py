@@ -171,7 +171,8 @@ class UpdateTests(unittest.TestCase):
                         patch.object(updater.platform, 'system', return_value='Linux'),
                         patch.object(updater.platform, 'machine', return_value='aarch64'),
                         patch.object(updater.shutil, 'which', side_effect=lambda name: '/fixture/' + name),
-                        patch.object(updater, 'page_size', return_value=4096)]
+                        patch.object(updater, 'page_size', return_value=4096),
+                        patch.object(updater, 'interactive_terminal', return_value=True)]
         for item in self.patches:
             item.start()
             self.addCleanup(item.stop)
@@ -1373,15 +1374,43 @@ def run_report(label, argv, deadline):
     def blip_update_calls(self):
         return [call for call in self.machine_calls if call[:3] == ['omarchy', 'plugin', 'update']]
 
+    def test_update_all_fails_fast_without_an_interactive_terminal(self):
+        self.candidate()
+        with patch.object(updater, 'interactive_terminal', return_value=False):
+            with self.assertRaisesRegex(
+                updater.UpdateError,
+                r'interactive terminal.*Rerun update-all in an interactive terminal',
+            ):
+                updater.update('all')
+        self.assertEqual(self.machine_calls, [])
+        self.assertEqual(self.git('rev-parse', 'HEAD'), self.initial)
+        self.assertFalse((self.state / 'update-all-last-success.json').exists())
+
+    def test_update_all_invokes_omarchy_update_with_an_interactive_terminal(self):
+        with patch.object(updater, 'interactive_terminal', return_value=True):
+            updater.update('all')
+        self.assertEqual(self.machine_calls[0], ['omarchy', 'update'])
+        self.assertIs(self.machine_kwargs[0].get('capture'), False)
+
+    def test_update_all_check_succeeds_without_an_interactive_terminal(self):
+        self.candidate()
+        with patch.object(updater, 'interactive_terminal', return_value=False):
+            updater.update('all', check=True)
+        self.assertEqual(self.machine_calls, [])
+        self.assertEqual(self.git('rev-parse', 'HEAD'), self.initial)
+        self.assertFalse((self.state / 'update-all-last-success.json').exists())
+
     def test_blip_update_is_skipped_without_a_tty(self):
         self.enable_saved_blip()
+        completed = []
         output = io.StringIO()
-        with redirect_stdout(output):
-            updater.update('all')
+        with redirect_stdout(output), patch.object(updater, 'interactive_terminal', return_value=False):
+            updater.update_blip(completed)
         self.assertEqual(self.blip_update_calls(), [])
         self.assertNotIn('--yes', [arg for call in self.machine_calls if call[:2] == ['omarchy', 'plugin'] for arg in call])
         self.assertIn('interactive terminal', output.getvalue())
         self.assertIn('never passed --yes', output.getvalue())
+        self.assertIn('Blip update skipped; no interactive terminal', completed)
 
     def test_layer_update_does_not_update_blip(self):
         self.enable_saved_blip()
@@ -1759,6 +1788,16 @@ class ProcessTests(unittest.TestCase):
         self.assertIn(signal.SIGTERM, checked)
         self.assertGreater(checked.count(0), 1)
         self.assertEqual(stopped.getvalue().count('Could not check the remaining processes'), 1)
+
+    def test_interactive_terminal_requires_stdin_stdout_and_stderr_ttys(self):
+        for fds, expected in (
+            ({0: True, 1: True, 2: True}, True),
+            ({0: False, 1: True, 2: True}, False),
+            ({0: True, 1: False, 2: True}, False),
+            ({0: True, 1: True, 2: False}, False),
+        ):
+            with self.subTest(fds=fds), patch.object(updater.os, 'isatty', side_effect=fds.__getitem__):
+                self.assertIs(updater.interactive_terminal(), expected)
 
     def test_terminal_less_interactive_stage_keeps_its_heartbeat(self):
         with patch.object(updater, 'HEARTBEAT_SECONDS', 0.1), patch('sys.stdout', new_callable=io.StringIO) as output, \
