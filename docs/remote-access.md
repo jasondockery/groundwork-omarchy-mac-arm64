@@ -25,7 +25,7 @@ sudo tailscale set --ssh
 tailscale status
 ```
 
-`set` changes only the named preference. Tailscale SSH handles port 22 on the Tailscale interface; a public OpenSSH daemon, router forwarding, exit node, and Funnel are unnecessary. Existing ordinary SSH on other interfaces is independent. No tailnet policy, account identifiers, reusable auth keys, or SSH keys are stored here.
+`set` changes only the named preference. Tailscale SSH handles port 22 on the Tailscale interface; a public OpenSSH daemon, router forwarding, exit node, and Funnel are unnecessary. Existing ordinary SSH on other interfaces is independent. No tailnet policy, account identifiers, reusable auth keys, or SSH keys are stored here. Upstream Omarchy edge also ships `omarchy-tailscale-bridge` (`/usr/share/omarchy/bin/omarchy-tailscale-bridge`) for bridging a second tailnet via a userspace `tailscaled`; it is available upstream and not adopted by this layer.
 
 ## Verify and use
 

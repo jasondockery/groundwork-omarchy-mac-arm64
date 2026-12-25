@@ -38,7 +38,7 @@ Setup and `update-all` also keep two host tools that scripts and test harnesses 
 
 Setup and `update-all` put `/tmp` on disk: they mask `tmp.mount` once (`sudo systemctl mask tmp.mount`), so after the next reboot `/tmp` is a directory on the btrfs root instead of a RAM tmpfs capped at half of memory. The live `/tmp` is not touched, and nothing writes an `/etc/fstab` line; an existing `/tmp` line there is reported and left alone, and the mask is skipped. A custom `/etc/systemd/system/tmp.mount` unit file (from `systemctl edit --full`) is reported the same way, with `sudo systemctl revert tmp.mount` as the next step, and is not masked. An unreadable unit path is not treated as no unit: the mask is skipped and the error is reported. Upstream `systemd-tmpfiles` keeps ageing `/tmp` after 10 days. Optional scratch directories under `~/.cache` are named in `~/.config/groundwork/omarchy.json` as `"scratch_dirs": ["work-scratch"]` and created with mode 0700; one on tmpfs, in a git work tree, in `~/code`, or in a Syncthing folder is refused. `groundwork-doctor` reports `/tmp`'s backing, the mask, a pending reboot, the fstab conflict or a custom unit, tmpfiles ageing and its clean timer, and each scratch root. `--without-tmp-on-disk` turns it off ([decision 0022](docs/decisions/0022-tmp-on-disk.md)).
 
-Setup and `update-all` also keep TRIM through LUKS and a smaller locate index ([decision 0023](docs/decisions/0023-storage-defaults.md)). When `/` is the LUKS mapping `/dev/mapper/root`, discards stay on (`cryptsetup refresh --allow-discards --persistent root`) and `fstrim.timer` is enabled once those discards are on. The refresh reads a passphrase from the terminal. That passphrase is not the administrator password. Discard reveals which encrypted blocks are free. plocate keeps the distribution prunes and Omarchy's `/.snapshots` prune and `--prune-bind-mounts=no`, and also skips `node_modules`, `.turbo`, `.next`, `~/.t3/worktrees`, and `~/.local/share/pnpm`. A btrfs directory property cannot choose a zstd level, so the mount is not changed. On the reference machine that mount is `compress=zstd:3`. `groundwork-doctor` reports the compress option it can read, and it changes nothing. A second run changes nothing that is already set.
+Setup and `update-all` also keep TRIM through LUKS and a smaller locate index ([decision 0023](docs/decisions/0023-storage-defaults.md)). When `/` is the LUKS mapping `/dev/mapper/root`, discards stay on (`cryptsetup refresh --allow-discards --persistent root`) and `fstrim.timer` is enabled once those discards are on. The refresh reads a passphrase from the terminal. That passphrase is not the administrator password. Discard reveals which encrypted blocks are free. plocate keeps the distribution prunes and Omarchy's `/.snapshots` prune and `--prune-bind-mounts=no`, and also skips `node_modules`, `.turbo`, `.next`, `~/.t3/worktrees`, and `~/.local/share/pnpm`. A btrfs directory property cannot choose a zstd level, so the mount is not changed. On the reference machine that mount is `compress=zstd:1` (observed 2026-12-25; previously `compress=zstd:3`). `groundwork-doctor` reports the compress option it can read, and it changes nothing. A second run changes nothing that is already set.
 
 git-filter-repo stays off unless you pass `--with-git-filter-repo`. It installs per user with mise, needs no root, and is proven by `git filter-repo -h` listing `--sensitive-data-removal`. `--without-git-filter-repo` records a no. The procedure is the shared [history purge runbook](https://github.com/jasondockery/groundwork-core/blob/v0.8.1/docs/history-purge.md); this layer's install, proof, and removal are in [git-filter-repo](docs/git-filter-repo.md).
 
@@ -193,11 +193,10 @@ that passed setup's checks the default browser
 
 Setup also pins `node = "26"` in `~/.config/mise/config.toml` when no mise
 config of yours sets Node, so Omarchy's `node = "latest"` does not move to the
-next major on its own, and installs it. An existing Node entry is kept. Agents
-that Claude, Codex or Grok start through mise's command wrappers still see the
-system Node first; see
-[decision 0016](docs/decisions/0016-pin-node-for-mise.md) for the cause and
-the workaround.
+next major on its own, and installs it. An existing Node entry is kept.
+Omarchy's `env-bootstrap` now puts `agent-accounts/bin` and mise shims ahead of
+`/usr/bin` without mise command wrappers; see
+[decision 0016](docs/decisions/0016-pin-node-for-mise.md).
 
 `./install.sh` in a terminal saves the other setup choices first,
 then asks `[y/N]` for up to five minutes and saves a no with them.
@@ -308,7 +307,7 @@ The signed catalog picks the image. A later install uses the catalog's current s
 The reference M1 Mac mini is `apple,j274`. It migrated on 2026-10-17 with installer **2.2.0** and image `omarchy-mac-edge-2026.10.14-79f8e36b977f`. Those are what this machine installed, not a pin for later installs. The catalog's latest observed requirements and selected image are recorded in [status](docs/status.md). These are pre-release artifacts.
 
 - Installer **2.2.0**, used on the mini: [installer release](https://github.com/omacom/omarchy-mac-installer/releases/tag/v2.2.0). DMG SHA-256: `749f94d729ae8f65629f7b0a51beab9c519af983d203a60134fd6562c979447b`.
-- Installer **2.3.16**, the newest observed on 2026-11-17 and the catalog's `latestVersion` (it is a GitHub pre-release): [installer release](https://github.com/omacom/omarchy-mac-installer/releases/tag/v2.3.16). DMG SHA-256: `0b70717b0bfa3277f41159b5de4a0cab9f75dda9ba64f13d4b4a02a7860dd027`. Check the digest on the release page before you open the DMG.
+- Installer **2.4.2**, the newest observed on 2026-12-25 and the catalog's `latestVersion` (it is a GitHub pre-release, published 2026-12-14): [installer release](https://github.com/omacom/omarchy-mac-installer/releases/tag/v2.4.2). DMG SHA-256: `266721113ecb86dad7fa2e4109f788352b2518148c1441d7a9eb3e8533390248`. Check the digest on the release page before you open the DMG.
 - Signed rolling edge catalog: [catalog-edge](https://github.com/omacom/omarchy-mac-installer/releases/tag/catalog-edge).
 - Image the mini installed: [10.14 image](https://github.com/omacom/omarchy-mac-installer/releases/tag/omarchy-mac-edge-2026.10.14-79f8e36b977f). Image SHA-256: `2e7ef7e14e81ca62d6761c7a70db96d9d2e86ff07b6166530b5164c260406584`.
 
@@ -327,9 +326,7 @@ omarchy-channel-current
 omarchy update
 ```
 
-`omarchy-channel-current` should print `edge`. Do not run `omarchy-channel-set`. Reboot if `omarchy update` asks. Later system updates stay on this desktop and use `omarchy update`, which applies the `aarch64-apple` edge pacman config (`[omarchy]` at `https://pkgs.omarchy.org/edge/$arch`, then `[asahi-alarm]`, then Arch Linux ARM). A bare `pacman -Syu` skips that policy.
-
-If `update-all` stops with `installing libplacebo ... breaks dependency 'libplacebo.so=360-64' required by ffmpeg`, the `omarchy` repo's `ffmpeg` is older than Arch Linux ARM's and is shadowing it. All three packages go in one command, because `extra/ffmpeg` alone installs next to the old `libplacebo` and cannot load it. Run `sudo pacman -S extra/ffmpeg extra/libplacebo extra/mpv`, then run `update-all` again. After a failed `omarchy update`, `update-all` checks for this mismatch with read-only `pacman` queries and prints that command for you; it never runs it ([decision 0026](docs/decisions/0026-ffmpeg-from-alarm-on-apple-silicon.md)).
+`omarchy-channel-current` should print `edge`. Do not run `omarchy-channel-set`. Reboot if `omarchy update` asks. Later system updates stay on this desktop and use `omarchy update`, which applies the `aarch64-apple` edge pacman config (`[omarchy]` at `https://pkgs.omarchy.org/edge/$arch`, then Arch Linux ARM `[core]`, `[extra]`, `[alarm]`, and `[aur]`). A bare `pacman -Syu` skips that policy.
 
 Personal settings come from this repo, in an Omarchy terminal, after the base system is up. `./install.sh` checks out the pinned `core` submodule, so a separate recursive clone is unnecessary:
 

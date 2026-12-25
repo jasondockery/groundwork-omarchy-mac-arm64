@@ -55,4 +55,4 @@ lsp-plugins-lv2
 #   ./install.sh --with-local-inference
 # ollama
 # ollama-vulkan
-# Remote desktop: see docs/decisions/0004-remote-access.md. Omarchy preinstalls the Moonlight client and offers Sunshine through its own service installer, so neither is listed here.
+# Remote desktop: see docs/decisions/0004-remote-access.md. Omarchy offers the Moonlight client under Install > Gaming (upgraded installs from earlier Omarchy versions keep it) and offers Sunshine through its own service installer, so neither is listed here.

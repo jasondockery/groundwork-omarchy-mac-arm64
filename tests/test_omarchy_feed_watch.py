@@ -565,7 +565,7 @@ class TableTests(unittest.TestCase):
         shellcheck = {app['id']: app for app in watch.load_table(TABLE)}['shellcheck']
         self.assertEqual({c['package'] for c in shellcheck['candidates']}, {'shellcheck'})
         self.assertEqual(shellcheck['probe'], {'command': 'shellcheck', 'owner': 'shellcheck'})
-        self.assertEqual(shellcheck['self_install']['recheck'], '2026-12-03')
+        self.assertEqual(shellcheck['self_install']['recheck'], '2027-01-25')
         self.assertIn('0021-default-host-tools.md', shellcheck['self_install']['evidence'] + shellcheck['doc'])
         self.assertIn('lsof', table['not_watched'])
         self.assertIn('tailscale', table['not_watched'])

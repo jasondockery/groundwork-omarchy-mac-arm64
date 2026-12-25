@@ -1269,7 +1269,7 @@ raise SystemExit(os.WEXITSTATUS(status))
     def test_missing_chromium_skips_only_extension(self):
         (self.bin / 'chromium').unlink()
         result = self.run_install()
-        self.assertIn('skipped its Bitwarden extension', result.stdout)
+        self.assertIn('Bitwarden extension was not registered', result.stdout)
         self.assertFalse((self.root / 'usr/share/chromium').exists())
         self.assertTrue(self.config.exists())
 

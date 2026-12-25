@@ -220,16 +220,21 @@ class PathShadowTest(unittest.TestCase):
         make_exe(self.root / 'v/herdr')
         make_exe(self.root / 'v/cursor')
         make_exe(self.root / 'v/codex')
-        self.timeout.add('mise')
+
+        def runner(argv, environ, cwd):
+            if argv[:2] == ['pacman', '-Qoq'] and os.path.basename(argv[-1]) == 'codex':
+                return None, ''
+            return self.runner(argv, environ, cwd)
+
         (self.home / '.profile').write_text('export PATH="%s:$PATH"\n' % (self.root / 'v'))
         env = self.environ(self.root / 'v', self.pkg_bin)
-        results = ps.scan(env, runner=self.runner, commands=['herdr', 'cursor', 'codex'],
+        results = ps.scan(env, runner=runner, commands=['herdr', 'cursor', 'codex'],
                           system_root=str(self.root / 'sys'))
         lines = ps.render_brief(results, str(self.home)).splitlines()
         self.assertEqual(len(lines), 3, lines)
         self.assertIn('PATH shadow: herdr runs %s, not the managed %s.' % (self.root / 'v/herdr', managed), lines[0])
         self.assertIn('PATH entry from ~/.profile:1 (prepends).', lines[0])
-        self.assertIn('PATH shadow: codex at %s could not be checked (mise did not answer).' % (self.root / 'v/codex'), lines[1])
+        self.assertIn('PATH shadow: codex at %s could not be checked (pacman did not answer).' % (self.root / 'v/codex'), lines[1])
         self.assertNotIn('cursor', '\n'.join(lines))
         self.assertIn('groundwork-path-shadow.py', lines[2])
         self.assertIn('nothing was changed', lines[2])
@@ -285,6 +290,66 @@ class PathShadowTest(unittest.TestCase):
     def test_unknown_command_is_rejected(self):
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             ps.main(['rm'], self.environ())
+
+    def test_agent_accounts_dispatcher_is_managed_for_claude_codex_grok(self):
+        agent_bin = self.home / '.local/state/omarchy/agent-accounts/bin'
+        for name in ('claude', 'codex', 'grok'):
+            with self.subTest(command=name):
+                dispatcher = make_exe(agent_bin / name)
+                make_exe(self.pkg_bin / name)
+                result = ps.scan(self.environ(agent_bin, self.pkg_bin), self.runner,
+                                 commands=[name], files=[])[0]
+                self.assertEqual(result['status'], 'ok')
+                self.assertEqual(result['winner'], dispatcher)
+                self.assertEqual(result['managed'], dispatcher)
+
+    def test_vendor_copy_shadows_agent_accounts_dispatcher(self):
+        agent_bin = self.home / '.local/state/omarchy/agent-accounts/bin'
+        dispatcher = make_exe(agent_bin / 'claude')
+        vendor = make_exe(self.home / '.claude/local/claude')
+        env = self.environ(self.home / '.claude/local', agent_bin, self.pkg_bin)
+        result = ps.scan(env, self.runner, commands=['claude'], files=[])[0]
+        self.assertEqual(result['status'], 'shadowed')
+        self.assertEqual(result['winner'], vendor)
+        self.assertEqual(result['managed'], dispatcher)
+        self.assertIn('agent-accounts', result['detail'])
+
+    def test_agent_accounts_dispatcher_off_path_is_missing(self):
+        agent_bin = self.home / '.local/state/omarchy/agent-accounts/bin'
+        dispatcher = make_exe(agent_bin / 'grok')
+        result = ps.scan(self.environ(self.pkg_bin), self.runner, commands=['grok'], files=[])[0]
+        self.assertEqual(result['status'], 'missing')
+        self.assertEqual(result['managed'], dispatcher)
+
+    def test_agent_clis_without_dispatcher_fall_back_to_pacman_ownership(self):
+        for name in ('claude', 'codex', 'grok'):
+            with self.subTest(command=name):
+                exe = make_exe(self.pkg_bin / name)
+                self.owned.add(exe)
+                result = ps.scan(self.environ(self.pkg_bin), self.runner,
+                                 commands=[name], files=[])[0]
+                self.assertEqual(result['status'], 'ok')
+                self.assertEqual(result['managed'], exe)
+                self.assertEqual(result['package'], 'pkg-' + name)
+        vendor = make_exe(self.home / '.claude/local/claude')
+        shadowed = ps.scan(self.environ(self.home / '.claude/local', self.pkg_bin),
+                           self.runner, commands=['claude'], files=[])[0]
+        self.assertEqual(shadowed['status'], 'shadowed')
+        self.assertEqual(shadowed['winner'], vendor)
+        self.assertEqual(shadowed['managed'], str(self.pkg_bin / 'claude'))
+
+    def test_opencode_uses_pacman_ownership_in_managed_list(self):
+        self.assertEqual(dict(ps.MANAGED)['opencode'], 'pacman')
+        exe = make_exe(self.pkg_bin / 'opencode')
+        self.owned.add(exe)
+        result = ps.scan(self.environ(self.pkg_bin), self.runner, commands=['opencode'], files=[])[0]
+        self.assertEqual(result['status'], 'ok')
+        self.assertEqual(result['package'], 'pkg-opencode')
+
+    def test_unowned_opencode_is_unmanaged(self):
+        make_exe(self.pkg_bin / 'opencode')
+        result = ps.scan(self.environ(self.pkg_bin), self.runner, commands=['opencode'], files=[])[0]
+        self.assertEqual(result['status'], 'unmanaged')
 
 
 if __name__ == '__main__':

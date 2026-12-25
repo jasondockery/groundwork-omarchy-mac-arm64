@@ -23,9 +23,11 @@ Reproduction: `tests/fixtures/mise-wrapper-path-repro.sh` (a throwaway `MISE_DAT
 - **Install it and say so.** After a new pin the installer runs `mise install node@26` (the helper's `version` output) with a deadline. If that fails it prints that Node is pinned but not installed and gives the command. If `mise` is absent it prints that the pin was skipped.
 - Moving to another line is a deliberate edit of `NODE_PIN`, in the change that moves Groundwork's repositories.
 
-## What remains broken
+## Status (rechecked 2026-12-25)
 
-Agents started through the claude/codex/grok wrappers still get `/usr/bin/node` first. This looks like mise behavior; the upstream report is drafted in the pull request, not filed. Until it is fixed, a repository check that needs a specific Node should resolve it through mise (`mise exec -- node`, or `mise x node@26 -- …`) rather than a bare `node`. Compass's readiness check is the place for that; this repository does not change it.
+Resolved upstream on Omarchy edge (`omarchy-dev 4.6.0.r9628.ga5e26bb-1`). `/usr/share/omarchy/default/bash/env-bootstrap` dropped mise's `command-wrappers/bin` and orders `~/.local/state/omarchy/agent-accounts/bin`, `~/.local/share/mise/shims`, and `~/.local/bin` ahead of `/usr/bin`. The `claude`, `codex`, and `grok` dispatchers exec `/usr/bin/omarchy-agent-account-exec`, which execs the next `claude`/`codex`/`grok` on `PATH` after the dispatchers (on the reference mini, the pacman packages `claude-code`, `openai-codex`, `grok-cli` in `/usr/bin`), with the dispatcher directory kept first. In a login shell, `node` resolves to `~/.local/share/mise/shims/node` ahead of `/usr/bin/node`.
+
+The `mise exec -- node` workaround is no longer needed for that path. The `node = "26"` pin stays in place because it still stops Omarchy's `node = "latest"` from bumping major versions on its own.
 
 `/usr/bin/bw` is `#!/usr/bin/env node`; `bw` 2026.2.0 starts and prints its version under Node 26.13.0.
 
