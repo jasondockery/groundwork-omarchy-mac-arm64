@@ -392,7 +392,10 @@ def syncthing_report(environ):
     spec = importlib.util.spec_from_file_location('groundwork_syncthing_doctor', path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return module.report(environ)
+    try:
+        return module.report(environ)
+    except (module.SyncthingError, OSError) as error:
+        return [f'The check could not run: {error}'], ''
 
 
 def storage_report(environ, brief):

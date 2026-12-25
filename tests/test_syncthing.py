@@ -165,8 +165,9 @@ class FakeSyncthing:
             return 200, {'version': self.version}
         if path.startswith('/rest/db/status'):
             folder_id = gs.urllib.parse.parse_qs(gs.urllib.parse.urlsplit(path).query).get('folder', [''])[0]
-            default_status = {'state': 'idle', 'needTotalItems': 0, 'pullErrors': 0, 'globalFiles': 0}
-            return 200, dict(default_status, **self.db_status.get(folder_id, {}))
+            if folder_id in self.db_status:
+                return 200, self.db_status[folder_id]
+            return 200, {'state': 'idle', 'needTotalItems': 0, 'pullErrors': 0, 'globalFiles': 0}
         if path.startswith('/rest/db/completion'):
             folder_id = gs.urllib.parse.parse_qs(gs.urllib.parse.urlsplit(path).query).get('folder', [''])[0]
             return 200, dict({'completion': 100}, **self.db_completion.get(folder_id, {}))
@@ -1204,6 +1205,18 @@ class ObsidianVaultTests(SyncthingCase):
             gs.pair_obsidian_promote()
         self.server.db_status['groundwork-obsidian']['pullErrors'] = 0
 
+        # Missing or None needTotalItems / pullErrors must fail closed
+        for omitted in ('needTotalItems', 'pullErrors'):
+            with self.subTest(omitted=omitted):
+                saved_status = dict(self.server.db_status['groundwork-obsidian'])
+                del self.server.db_status['groundwork-obsidian'][omitted]
+                with self.assertRaises(gs.SyncthingError):
+                    gs.pair_obsidian_promote()
+                self.server.db_status['groundwork-obsidian'][omitted] = None
+                with self.assertRaises(gs.SyncthingError):
+                    gs.pair_obsidian_promote()
+                self.server.db_status['groundwork-obsidian'] = saved_status
+
         self.server.connections[PEER] = {'connected': False}
         out = io.StringIO()
         with contextlib.redirect_stdout(out), self.assertRaises(gs.SyncthingError):
@@ -1253,6 +1266,107 @@ class ObsidianVaultTests(SyncthingCase):
         problems, _ = gs.report(os.environ)
         self.assertEqual(len(problems), 1)
         self.assertIn('WrongVault', problems[0])
+
+    def test_report_fails_closed_when_active_service_api_or_config_unreadable(self):
+        vault = self.make_vault()
+        gs.save_obsidian_vault(str(vault))
+        self.seed_config()
+        self.mark_active()
+
+        # Case 1: Active service, GUI not listening on 127.0.0.1:8384
+        with patch.object(gs, 'listening_on_gui', return_value=False):
+            problems, summary = gs.report(os.environ)
+        self.assertEqual(summary, '')
+        self.assertEqual(len(problems), 1)
+        self.assertIn('not listening', problems[0])
+        self.assertNotIn(API_KEY, problems[0])
+
+        # Case 2: Active service, config.xml has wrong permissions (0644)
+        self.config.chmod(0o644)
+        problems, summary = gs.report(os.environ)
+        self.assertEqual(summary, '')
+        self.assertEqual(len(problems), 1)
+        self.assertIn('0600', problems[0])
+        self.assertNotIn(API_KEY, problems[0])
+        self.config.chmod(0o600)
+
+        # Case 3: Active service, REST API rejects key (403)
+        self.server.key = 'different-key'
+        problems, summary = gs.report(os.environ)
+        self.assertEqual(summary, '')
+        self.assertEqual(len(problems), 1)
+        self.assertIn('403', problems[0])
+        self.assertNotIn(API_KEY, problems[0])
+        self.assertNotIn('different-key', problems[0])
+        code, out, _ = self.run_cli('pair', 'status')
+        self.assertEqual(code, 1)
+        self.assertIn('403', out)
+        self.assertNotIn(API_KEY, out)
+
+    def test_doctor_main_includes_syncthing_section_and_handles_errors(self):
+        doctor_path = Path(__file__).resolve().parents[1] / 'scripts/groundwork-doctor.py'
+        doctor_spec = importlib.util.spec_from_file_location('groundwork_doctor_test', doctor_path)
+        doctor = importlib.util.module_from_spec(doctor_spec)
+        doctor_spec.loader.exec_module(doctor)
+
+        # Healthy state through groundwork-doctor.main()
+        gs.save_obsidian_vault('none')
+        env = dict(os.environ)
+        with patch.object(doctor, 'host_tool_problems', return_value=[]), \
+             patch.object(doctor, 'temp_storage', return_value=([], 'ok')), \
+             patch.object(doctor, 'antigravity_report', return_value=None), \
+             patch.object(doctor, 'rex_report', return_value=None), \
+             patch.object(doctor, 'remmina_report', return_value=([], 'ok')), \
+             patch.object(doctor, 't3_indexeddb_report', return_value=None), \
+             patch.object(doctor, 'storage_report', return_value=('', False)):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                status = doctor.main([], env)
+            self.assertEqual(status, 0, out.getvalue())
+            self.assertIn('Syncthing: ok (groundwork-obsidian: disabled (none))', out.getvalue())
+
+            brief_out = io.StringIO()
+            with contextlib.redirect_stdout(brief_out):
+                brief_status = doctor.main(['--brief'], env)
+            self.assertEqual((brief_status, brief_out.getvalue()), (0, ''))
+
+            # Problem state through groundwork-doctor.main() and --brief
+            missing = self.home / 'Documents' / 'DoctorMissingVault'
+            gs.save_obsidian_vault(str(missing))
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                status = doctor.main([], env)
+            self.assertEqual(status, 1, out.getvalue())
+            self.assertIn('Syncthing: 1 problem', out.getvalue())
+            self.assertIn(str(missing), out.getvalue())
+
+            brief_out = io.StringIO()
+            with contextlib.redirect_stdout(brief_out):
+                brief_status = doctor.main(['--brief'], env)
+            self.assertEqual(brief_status, 0)
+            self.assertIn(f'Syncthing: groundwork-obsidian skipped:', brief_out.getvalue())
+            self.assertIn(str(missing), brief_out.getvalue())
+
+            # SyncthingError / OSError from report() is caught cleanly
+            def boom(_env):
+                raise OSError('disk read failed')
+
+            real_exec = importlib.util.spec_from_file_location
+            def patched_spec(name, location, *a, **kw):
+                s = real_exec(name, location, *a, **kw)
+                orig_load = s.loader.exec_module
+                def load_and_break(mod):
+                    orig_load(mod)
+                    mod.report = boom
+                s.loader.exec_module = load_and_break
+                return s
+
+            with patch.object(doctor.importlib.util, 'spec_from_file_location', side_effect=patched_spec):
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    status = doctor.main([], env)
+            self.assertEqual(status, 1)
+            self.assertIn('The check could not run: disk read failed', out.getvalue())
 
 
 class SourceTests(unittest.TestCase):

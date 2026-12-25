@@ -1232,10 +1232,14 @@ def pair_obsidian_promote():
         raise SyncthingError(f"groundwork-obsidian is not up to date yet (completion {completion.get('completion')}%). "
                              'Wait until local completion is 100%, then rerun.')
     db_status = api.get('/rest/db/status?folder=' + OBSIDIAN['id']) or {}
-    if db_status.get('state') != 'idle' or db_status.get('needTotalItems', 0) != 0 or db_status.get('pullErrors', 0) != 0:
+    need_total_items = db_status.get('needTotalItems')
+    pull_errors = db_status.get('pullErrors')
+    if (db_status.get('state') != 'idle'
+            or isinstance(need_total_items, bool) or need_total_items != 0
+            or isinstance(pull_errors, bool) or pull_errors != 0):
         raise SyncthingError(
             f"groundwork-obsidian is not ready (state={db_status.get('state')!r}, "
-            f"needTotalItems={db_status.get('needTotalItems')}, pullErrors={db_status.get('pullErrors')}). "
+            f"needTotalItems={need_total_items!r}, pullErrors={pull_errors!r}). "
             'Wait until it is idle with no needed items or pull errors, then rerun.'
         )
 
@@ -1391,13 +1395,17 @@ def report(environ):
         return ([f'groundwork-obsidian state error: {error}'], '')
 
     api = None
+    api_problem = None
     active = _env_service_active(env)
-    if active and listening_on_gui():
-        config_path = _env_config_dir(env) / 'config.xml'
-        try:
-            api = Api(read_api_key(config_path))
-        except SyncthingError:
-            api = None
+    if active:
+        if not listening_on_gui():
+            api_problem = f'{SERVICE} is active, but Syncthing GUI is not listening on {GUI_ADDRESS}.'
+        else:
+            config_path = _env_config_dir(env) / 'config.xml'
+            try:
+                api = Api(read_api_key(config_path))
+            except SyncthingError as error:
+                api_problem = f'{SERVICE} is active, but Syncthing config/API could not be read: {error}'
 
     other_folders = []
     obsidian_folder = None
@@ -1405,23 +1413,32 @@ def report(environ):
         try:
             other_folders = other_syncthing_folders_from_api(api)
             obsidian_folder = api.get('/rest/config/folders/' + OBSIDIAN['id'], allow_missing=True)
-        except SyncthingError:
+        except SyncthingError as error:
             api = None
+            api_problem = f'{SERVICE} is active, but Syncthing API could not be queried: {error}'
     if not other_folders:
         other_folders = other_syncthing_folders_from_xml(_env_config_dir(env) / 'config.xml')
 
     if saved is None:
+        if api_problem:
+            return ([api_problem], '')
         if obsidian_folder is not None:
             return ([], f"groundwork-obsidian: {obsidian_folder.get('type', 'unknown')} (syncthing.obsidian_vault unset)")
         return ([], 'groundwork-obsidian: not configured (run groundwork syncthing-pair obsidian-vault PATH or --none)')
     if saved == OBSIDIAN_NONE:
+        if api_problem:
+            return ([api_problem], '')
         return ([], 'groundwork-obsidian: disabled (none)')
 
+    problems = []
+    if api_problem:
+        problems.append(api_problem)
     problem = obsidian_vault_problem(saved, home=home, other_folders=other_folders)
     if problem:
-        return ([f'groundwork-obsidian skipped: {problem}'], '')
+        problems.append(f'groundwork-obsidian skipped: {problem}')
+    if problems:
+        return (problems, '')
 
-    problems = []
     if obsidian_folder is not None:
         stored_path = obsidian_folder.get('path') or ''
         if not paths_match_real(stored_path, saved, home=home):
