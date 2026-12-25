@@ -545,6 +545,38 @@ bitwarden_native_available() {
 bitwarden_flatpak_installed() {
   command -v flatpak >/dev/null && flatpak --user info "$bitwarden_flatpak" >/dev/null 2>&1
 }
+# Omarchy's bitwarden package installs /usr/bin/bitwarden-desktop; also accept
+# a bitwarden command if a package build provides one.
+bitwarden_command_present() {
+  command -v bitwarden-desktop >/dev/null || command -v bitwarden >/dev/null
+}
+# The Bitwarden desktop command on PATH must be the package's own file. A user
+# wrapper, for example one that runs the Flatpak, does not count as the native app.
+bitwarden_package_command() {
+  local name executable owner
+  for name in bitwarden-desktop bitwarden; do
+    if executable=$(command -v "$name"); then
+      owner=$(pacman -Qoq "$executable" 2>/dev/null) || continue
+      [[ $owner == bitwarden ]] && return 0
+    fi
+  done
+  return 1
+}
+# Print the first Bitwarden desktop command on PATH that Omarchy's bitwarden
+# package does not own.
+bitwarden_foreign_command() {
+  local name executable owner
+  for name in bitwarden-desktop bitwarden; do
+    if executable=$(command -v "$name"); then
+      owner=$(pacman -Qoq "$executable" 2>/dev/null) || owner=""
+      if [[ $owner != bitwarden ]]; then
+        printf '%s\n' "$executable"
+        return 0
+      fi
+    fi
+  done
+  return 1
+}
 local_inference_ready() {
   local vulkan_dir=$test_root/usr/lib/ollama/vulkan
   command -v ollama >/dev/null || return 1
@@ -992,7 +1024,7 @@ privileged_changes_needed() {
   # (Setup always asks once up front, which covers a t3-cli migration.)
   t3_install_needed && return 0
   # A missing Bitwarden desktop becomes Omarchy's package when the feed has it.
-  if ! command -v bitwarden >/dev/null && ! bitwarden_flatpak_installed && bitwarden_native_available; then
+  if ! bitwarden_command_present && ! bitwarden_flatpak_installed && bitwarden_native_available; then
     return 0
   fi
   # A missing Brave install or a policy that is not root:root and current needs
@@ -1406,13 +1438,6 @@ ensure_user_flatpak() {
   fi
   flatpak --user info "$app" >/dev/null
 }
-# The bitwarden on PATH must be the package's own file. A user wrapper, for
-# example one that runs the Flatpak, does not count as the native app.
-bitwarden_package_command() {
-  local executable
-  executable=$(command -v bitwarden) || return 1
-  [[ $(pacman -Qoq "$executable" 2>/dev/null) == bitwarden ]]
-}
 # Keep Omarchy's bitwarden package only when it provides that command and every
 # ELF file it installed loads on this kernel's pages (the local-inference check).
 # A package this call added is dropped again when either check fails.
@@ -1427,7 +1452,7 @@ install_native_bitwarden() {
   fi
   hash -r
   if ! bitwarden_package_command; then
-    echo "Omarchy's bitwarden package did not put its bitwarden command first on PATH." >&2
+    echo "Omarchy's bitwarden package did not put its bitwarden-desktop command first on PATH." >&2
   elif python3 "$root/scripts/groundwork-update.py" check-package-alignment bitwarden; then
     return 0
   fi
@@ -1450,7 +1475,7 @@ install_package bitwarden-cli bw
 # bitwarden_ready is 1 when a desktop Bitwarden this layer accepts is already here.
 bitwarden_native_failed=0
 bitwarden_ready=0
-if command -v bitwarden >/dev/null || bitwarden_flatpak_installed; then
+if bitwarden_command_present || bitwarden_flatpak_installed; then
   bitwarden_ready=1
 elif bitwarden_native_available; then
   if install_native_bitwarden; then
@@ -2544,7 +2569,7 @@ migrate_bitwarden_to_native() {
     echo "The Bitwarden Flatpak is running. Quit Bitwarden, then rerun ./install.sh --migrate-to-omarchy-installers. Nothing was changed." >&2
     return 1
   fi
-  if executable=$(command -v bitwarden) && ! bitwarden_package_command; then
+  if executable=$(bitwarden_foreign_command); then
     echo "$executable is not from Omarchy's bitwarden package, so the Bitwarden Flatpak was kept. Move that command aside, then rerun ./install.sh --migrate-to-omarchy-installers. Nothing was changed." >&2
     return 1
   fi
@@ -2562,7 +2587,7 @@ migrate_bitwarden_to_native() {
 if [[ $bitwarden_native_failed -eq 0 ]] && bitwarden_flatpak_installed && bitwarden_native_available; then
   offer_omarchy_migration bitwarden-flatpak "Bitwarden desktop" "the user Flatpak $bitwarden_flatpak" \
     "Omarchy's bitwarden package" \
-    "Migrating installs bitwarden with omarchy pkg add, as Omarchy's Install > Service > Bitwarden does, unless that package is already installed. It checks that the package's bitwarden command and ELF files work on this kernel, then runs flatpak --user uninstall $bitwarden_flatpak. Your vault stays in your Bitwarden account; sign in again in the new app. The Flatpak's local data in ~/.var/app/$bitwarden_flatpak is kept. To undo, run flatpak --user install flathub $bitwarden_flatpak and omarchy pkg drop bitwarden. Quit Bitwarden first." \
+    "Migrating installs bitwarden with omarchy pkg add, as Omarchy's Install > Service > Bitwarden does, unless that package is already installed. It checks that the package's bitwarden-desktop command and ELF files work on this kernel, then runs flatpak --user uninstall $bitwarden_flatpak. Your vault stays in your Bitwarden account; sign in again in the new app. The Flatpak's local data in ~/.var/app/$bitwarden_flatpak is kept. To undo, run flatpak --user install flathub $bitwarden_flatpak and omarchy pkg drop bitwarden. Quit Bitwarden first." \
     migrate_bitwarden_to_native
 fi
 migrate_brave_to_omarchy() {

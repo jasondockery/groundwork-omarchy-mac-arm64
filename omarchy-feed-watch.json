@@ -9,7 +9,7 @@
       "groundwork_method": "user Flatpak com.bitwarden.desktop (fallback when the feed lacks bitwarden)",
       "probe": {
         "flatpak": "com.bitwarden.desktop",
-        "command": "bitwarden",
+        "command": "bitwarden-desktop",
         "owner": "bitwarden"
       },
       "migration_id": "bitwarden-flatpak",
@@ -26,7 +26,7 @@
       "offer": "Setup moves the Flatpak to Omarchy's bitwarden package only with your yes (migration id bitwarden-flatpak). It checks the package on this kernel first and keeps ~/.var/app/com.bitwarden.desktop. Sign in again in the new app.",
       "self_install": {
         "needed": false,
-        "evidence": "The user Flatpak is the fallback only when the feed has no bitwarden package. A bitwarden command that the bitwarden package owns is already Omarchy's install, so the brief stays quiet. pacman -Si bitwarden showed omarchy/bitwarden 2026.11.2-1 for aarch64 on 2026-12-25 (decision 0014).",
+        "evidence": "The user Flatpak is the fallback only when the feed has no bitwarden package. A bitwarden-desktop command that the bitwarden package owns is already Omarchy's install, so the brief stays quiet. pacman -Si bitwarden showed omarchy/bitwarden 2026.11.2-1 for aarch64 on 2026-12-25 (decision 0014).",
         "checked": "2026-12-25",
         "recheck": "2027-01-25"
       }

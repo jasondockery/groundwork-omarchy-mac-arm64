@@ -310,8 +310,8 @@ class BitwardenProbeTests(FeedWatchFixture):
         write_db(self.sync / 'omarchy.db', {'bitwarden': '2026.10.4-1'})
 
     def own_bitwarden(self):
-        executable(self.bin / 'bitwarden')
-        command = str(self.bin / 'bitwarden')
+        executable(self.bin / 'bitwarden-desktop')
+        command = str(self.bin / 'bitwarden-desktop')
         executable(self.bin / 'pacman',
                    '#!/bin/sh\n[ "$1" = -Qoq ] || exit 9\n'
                    f'[ "$2" = {command!r} ] || exit 1\n'
@@ -327,6 +327,19 @@ class BitwardenProbeTests(FeedWatchFixture):
         apps, _ = self.report()
         self.assertTrue(apps['bitwarden-desktop']['aligned'])
         self.assertIsNone(apps['bitwarden-desktop']['offer'])
+
+    def test_unowned_bitwarden_desktop_wrapper_still_offers_the_flatpak(self):
+        executable(self.bin / 'bitwarden-desktop')
+        executable(self.bin / 'pacman',
+                   '#!/bin/sh\n[ "$1" = -Qoq ] || exit 9\n'
+                   'echo "error: No package owns $2" >&2\nexit 1\n')
+        self.install_flatpak('com.bitwarden.desktop')
+        result = self.run_watch('report', '--brief')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('Bitwarden desktop (bitwarden-desktop)', result.stdout)
+        apps, _ = self.report()
+        self.assertFalse(apps['bitwarden-desktop']['aligned'])
+        self.assertIsNotNone(apps['bitwarden-desktop']['offer'])
 
     def test_user_flatpak_is_still_offered_until_the_package_owns_the_command(self):
         self.install_flatpak('com.bitwarden.desktop')
@@ -550,7 +563,7 @@ class TableTests(unittest.TestCase):
         self.assertEqual([c.get('package') for c in bitwarden['candidates']], ['bitwarden'])
         self.assertEqual(bitwarden['candidates'][0]['menu'], 'Install > Service > Bitwarden')
         self.assertEqual(bitwarden['probe'], {
-            'flatpak': 'com.bitwarden.desktop', 'command': 'bitwarden', 'owner': 'bitwarden'})
+            'flatpak': 'com.bitwarden.desktop', 'command': 'bitwarden-desktop', 'owner': 'bitwarden'})
 
     def test_cursor_is_the_cursor_bin_package_and_only_an_unowned_command_is_reported(self):
         cursor = {app['id']: app for app in watch.load_table(TABLE)}['cursor']

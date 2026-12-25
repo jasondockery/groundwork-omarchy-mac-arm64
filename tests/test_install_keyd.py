@@ -608,7 +608,7 @@ elif name == 'brave':
             if message['method'] == 'Browser.close':
                 sys.exit(0)
 elif name == 'omarchy' and args[1:3] == ['add', 'bitwarden'] and args[:1] == ['pkg']:
-    # A package whose bundled Electron ELF and bitwarden command pacman owns.
+    # A package whose bundled Electron ELF and bitwarden-desktop command pacman owns.
     status = int(os.environ.get('FIXTURE_BITWARDEN_ADD_STATUS', '0'))
     if status or 'bitwarden' not in os.environ.get('FIXTURE_FEED', '').split():
         sys.exit(status)
@@ -618,7 +618,7 @@ elif name == 'omarchy' and args[1:3] == ['add', 'bitwarden'] and args[:1] == ['p
     (app / 'bitwarden').write_bytes(elf)
     (app / 'resources.pak').write_bytes(b'fixture data')
     files = [str(app) + '/', str(app / 'bitwarden'), str(app / 'resources.pak')]
-    command = root / 'bin' / 'bitwarden'
+    command = root / 'bin' / os.environ.get('FIXTURE_BITWARDEN_COMMAND', 'bitwarden-desktop')
     if os.environ.get('FIXTURE_BITWARDEN_NO_COMMAND') != '1':
         if not command.exists():
             command.symlink_to(root / 'bin' / 'stub')
