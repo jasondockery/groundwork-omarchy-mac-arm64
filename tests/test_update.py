@@ -1379,12 +1379,45 @@ def run_report(label, argv, deadline):
         with patch.object(updater, 'interactive_terminal', return_value=False):
             with self.assertRaisesRegex(
                 updater.UpdateError,
-                r'interactive terminal.*Rerun update-all in an interactive terminal',
+                r'stdin, stdout, and stderr must all be a terminal.*'
+                r'piping or redirecting update-all.*'
+                r'Rerun update-all in an interactive terminal without redirecting output\.',
             ):
                 updater.update('all')
         self.assertEqual(self.machine_calls, [])
         self.assertEqual(self.git('rev-parse', 'HEAD'), self.initial)
         self.assertFalse((self.state / 'update-all-last-success.json').exists())
+
+    def test_update_all_cli_fails_fast_without_a_tty(self):
+        # A real subprocess with captured pipes has no TTY on stdin/stdout/stderr.
+        # Patch only the Apple Silicon platform check so this also runs on x86_64 CI.
+        fake_bin = self.root / 'fake-bin'
+        fake_bin.mkdir()
+        fake_omarchy = fake_bin / 'omarchy'
+        fake_omarchy.write_text('#!/bin/sh\necho SHOULD_NOT_RUN >&2\nexit 99\n')
+        fake_omarchy.chmod(0o755)
+        driver = (
+            'import platform, runpy, sys\n'
+            'platform.system = lambda: "Linux"\n'
+            'platform.machine = lambda: "aarch64"\n'
+            'sys.argv = [sys.argv[1], "all"]\n'
+            'runpy.run_path(sys.argv[0], run_name="__main__")\n'
+        )
+        env = dict(os.environ, PATH=f'{fake_bin}:{os.environ.get("PATH", "")}')
+        result = subprocess.run(
+            [sys.executable, '-c', driver, str(self.home / '.local/lib/groundwork/omarchy-update.py')],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=10,
+        )
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('Groundwork: update-all requires an interactive terminal', result.stderr)
+        self.assertIn('stdin, stdout, and stderr must all be a terminal', result.stderr)
+        self.assertIn('piping or redirecting update-all', result.stderr)
+        self.assertIn('Rerun update-all in an interactive terminal without redirecting output.', result.stderr)
+        self.assertNotIn('SHOULD_NOT_RUN', result.stderr)
 
     def test_update_all_invokes_omarchy_update_with_an_interactive_terminal(self):
         with patch.object(updater, 'interactive_terminal', return_value=True):
@@ -1399,6 +1432,14 @@ def run_report(label, argv, deadline):
         self.assertEqual(self.machine_calls, [])
         self.assertEqual(self.git('rev-parse', 'HEAD'), self.initial)
         self.assertFalse((self.state / 'update-all-last-success.json').exists())
+
+    def test_layer_update_succeeds_without_an_interactive_terminal(self):
+        self.candidate()
+        with patch.object(updater, 'interactive_terminal', return_value=False):
+            self.assertEqual(updater.update('layer'), 'completed')
+        self.assertEqual(self.input.read_text(), 'new settings\n')
+        self.assertEqual(self.machine_calls, [['bash', str(self.source / 'scripts/apply-layer.sh'), '--update']])
+        self.assertTrue((self.state / 'groundwork-update-last-success.json').is_file())
 
     def test_blip_update_is_skipped_without_a_tty(self):
         self.enable_saved_blip()

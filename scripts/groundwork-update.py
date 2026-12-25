@@ -2702,8 +2702,9 @@ def update(scope, check=False):
         raise UpdateError('This updater requires Apple Silicon Omarchy. Use your platform entry point on other systems.')
     if scope == 'all' and not check and not interactive_terminal():
         raise UpdateError(
-            'update-all requires an interactive terminal because omarchy update prompts for confirmation. '
-            'Rerun update-all in an interactive terminal.'
+            'update-all requires an interactive terminal (stdin, stdout, and stderr must all be a terminal; '
+            'piping or redirecting update-all counts as no interactive terminal) because omarchy update prompts '
+            'for confirmation. Rerun update-all in an interactive terminal without redirecting output.'
         )
     with transaction() as lock:
         value = settings()
@@ -2720,6 +2721,7 @@ def update(scope, check=False):
         warnings = []
         try:
             print('Checking Groundwork repository updates…', flush=True)
+            # Keep the candidate ref isolated: --check and failed updates must not write refs/tags/*.
             git(source, 'fetch', '--no-tags', '--no-recurse-submodules', remote,
                 f'{merge}:{candidate_ref}', deadline=120)
             candidate = git(source, 'rev-parse', candidate_ref)

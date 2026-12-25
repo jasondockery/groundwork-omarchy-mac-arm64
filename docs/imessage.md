@@ -104,7 +104,7 @@ Package presence, a saved `blip: true`, and a green fixture do not prove the gra
 omarchy plugin update nixfred.blip
 ```
 
-It does not pass `--yes`, so the diff stays on screen. Without a terminal, `update-all` skips the plugin update and continues. `groundwork-update` does not update plugins. `omarchy update` does not either.
+It does not pass `--yes`, so the diff stays on screen. Without a terminal, `update-all` fails fast before `omarchy update` rather than running unattended, and the Blip stage itself still skips without a terminal if invoked directly. `groundwork-update` does not update plugins. `omarchy update` does not either.
 
 If the diff touches `bridge/`, `update-all` reminds you to re-run `blip-setup`. It does not run it. Then restart the shell with `omarchy-restart-shell`. A hot reload leaves the plugin's IPC on the old instance.
 
