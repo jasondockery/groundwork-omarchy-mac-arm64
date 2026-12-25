@@ -1243,38 +1243,78 @@ install_cursor() {
   fi
   ensure_cursor_password_store
 }
-# Omarchy owns provider versions and configuration through its default mise
-# tools. Install those declarations without choosing a default agent or writing
-# a competing user config. Existing provider commands retain their owner.
+# Omarchy ships coding agent CLIs as packages in its repository and installs
+# them through omarchy-install-ai-cli (which also writes agent-account
+# dispatchers under ~/.local/state/omarchy/agent-accounts/bin). Checked
+# 2026-12-25: /etc/mise/conf.d/omarchy-tools.toml declares no mise tools.
+# Existing provider commands retain their owner, and an optional provider that
+# cannot be installed is reported without aborting setup (issue #179).
 provider_ready() {
-  local provider=$1 executable underlying
+  local provider=$1 executable candidate underlying
   executable=$(command -v "$provider") || return 1
+  case "$executable" in
+    */omarchy/agent-accounts/bin/*)
+      # An account dispatcher can outlive a removed CLI; verify a real
+      # executable exists behind it on PATH.
+      executable=""
+      while IFS= read -r candidate; do
+        case "$candidate" in
+          */omarchy/agent-accounts/bin/*) continue ;;
+        esac
+        if [[ -x $candidate ]]; then
+          executable=$candidate
+          break
+        fi
+      done < <(type -aP "$provider" 2>/dev/null || true)
+      [[ -n $executable ]] || return 1
+      ;;
+  esac
   case "$executable" in
     "${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/mise}"/shims/* | \
       "${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/mise}"/command-wrappers/bin/*)
-      # A dispatcher can exist before its configured tool is installed.
+      # A user's own mise shim or wrapper can exist before its tool is installed.
       underlying=$(timeout --kill-after=2s 15 mise which "$provider") || return 1
       [[ -x $underlying ]]
       ;;
     *) return 0 ;;
   esac
 }
+provider_package() {
+  case "$1" in
+    claude) printf '%s\n' claude-code ;;
+    codex) printf '%s\n' openai-codex ;;
+    opencode) printf '%s\n' opencode ;;
+    grok) printf '%s\n' grok-cli ;;
+    *) return 1 ;;
+  esac
+}
+install_provider_cli() {
+  local provider=$1 package
+  package=$(provider_package "$provider") || return 1
+  if command -v omarchy-install-ai-cli >/dev/null; then
+    if timeout --kill-after=5s 600 omarchy-install-ai-cli "$provider"; then
+      hash -r
+      if provider_ready "$provider"; then
+        return 0
+      fi
+    fi
+    echo "$provider could not be installed through Omarchy (omarchy-install-ai-cli $provider). Setup continues without it." >&2
+    echo "Install it later with: omarchy-install-ai-cli $provider (or Install > AI > CLI)." >&2
+    return 0
+  fi
+  if omarchy pkg add "$package"; then
+    hash -r
+    if provider_ready "$provider"; then
+      return 0
+    fi
+  fi
+  echo "$provider could not be installed (package $package). Setup continues without it." >&2
+  echo "Install it later with: omarchy-install-ai-cli $provider (or omarchy pkg add $package)." >&2
+  return 0
+}
 for provider in claude codex opencode grok; do
   if ! provider_ready "$provider"; then
-    if ! command -v mise >/dev/null; then
-      echo "Omarchy's mise tool manager is unavailable. Update Omarchy, then rerun ./install.sh." >&2
-      exit 1
-    fi
-    if ! command -v omarchy-mise-default-tools >/dev/null || ! omarchy-mise-default-tools declares "$provider"; then
-      echo "$provider is unavailable and is not an enabled Omarchy default tool. Reconcile your chosen provider setup, then rerun ./install.sh." >&2
-      exit 1
-    fi
-    timeout --kill-after=5s 300 mise install "$provider"
-    hash -r
-    if ! provider_ready "$provider"; then
-      echo "$provider is still unavailable. Reconcile Omarchy's default mise tools, start a fresh shell, then rerun ./install.sh." >&2
-      exit 1
-    fi
+    install_provider_cli "$provider"
   fi
 done
 install_cursor

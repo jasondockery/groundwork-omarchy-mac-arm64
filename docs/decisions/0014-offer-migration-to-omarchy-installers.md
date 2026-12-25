@@ -55,4 +55,4 @@ No automated removal ships, and `--migrate-to-omarchy-installers` does not touch
 
 ## Not covered
 
-Tailscale, the mise-managed AI providers, Obsidian, and Herdr stay as described in their own decisions and in `README.md`. None of them has a migration offer.
+Tailscale, the Omarchy-packaged AI providers (`claude`, `codex`, `opencode`, `grok` via `omarchy-install-ai-cli`), Obsidian, and Herdr stay as described in their own decisions and in `README.md`. None of them has a migration offer.
