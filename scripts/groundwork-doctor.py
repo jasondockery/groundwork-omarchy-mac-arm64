@@ -33,6 +33,9 @@ Checks:
               without opening the database (issue #170). Warns when it exceeds
               512 MiB and points to the safe `thread` object store recovery step.
               Skipped when T3 Code's IndexedDB directory is absent.
+  syncthing   read-only groundwork-obsidian folder state from
+              scripts/groundwork-syncthing.py (issue #115). Skipped when neither
+              syncthing nor syncthing.json is present.
   storage     TRIM through LUKS and the plocate prune drop-in (decision 0023).
               Each gap is printed with the command that fixes it. A directory
               property cannot choose a zstd level, so that check does not set
@@ -381,6 +384,17 @@ def temp_storage(environ):
         return [f'The check could not run: {error}'], ''
 
 
+def syncthing_report(environ):
+    """(problems, summary) from scripts/groundwork-syncthing.py, or None when absent."""
+    path = Path(__file__).resolve().parent / 'groundwork-syncthing.py'
+    if not path.is_file():
+        return None
+    spec = importlib.util.spec_from_file_location('groundwork_syncthing_doctor', path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.report(environ)
+
+
 def storage_report(environ, brief):
     """(text, failed). A missing helper is a reported problem, not a traceback."""
     if STORAGE is None:
@@ -418,6 +432,9 @@ def main(argv=None, environ=None):
     t3_indexeddb = t3_indexeddb_report(environ)
     if t3_indexeddb is not None:
         sections.append(('T3 Code', *t3_indexeddb))
+    syncthing = syncthing_report(environ)
+    if syncthing is not None:
+        sections.append(('Syncthing', *syncthing))
     status = 0
     for label, problems, summary in sections:
         if args.brief:
