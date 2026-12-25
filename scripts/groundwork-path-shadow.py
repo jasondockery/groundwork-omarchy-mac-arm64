@@ -11,11 +11,12 @@ command, so a hanging binary cannot stall it.
 For each managed command it compares the first PATH hit with the managed path:
 
   pacman      the first PATH hit that `pacman -Qoq` says a package owns (this
-              covers apps Omarchy provides, per the Omarchy-first rule)
+              covers apps Omarchy provides, per the Omarchy-first rule); for
+              claude, codex and grok, Omarchy's
+              ~/.local/state/omarchy/agent-accounts/bin dispatcher is checked
+              first and falls back to pacman ownership when absent
   mise        `mise which`, or the mise data directory (its command wrappers,
-              shims and installs); for claude, codex and grok, Omarchy's
-              ~/.local/state/omarchy/agent-accounts/bin dispatcher is also
-              treated as managed
+              shims and installs)
   groundwork  the path the Groundwork installer writes (T3 Code)
 
 When another entry wins, it names the shell files that put that directory on
@@ -41,10 +42,10 @@ import sys
 # (command, owner). The commands setup ensures; Cursor and Bitwarden may have
 # no package owner, which is reported as unmanaged rather than as a shadow.
 MANAGED = [
-    ('claude', 'mise'),
-    ('codex', 'mise'),
+    ('claude', 'pacman'),
+    ('codex', 'pacman'),
     ('opencode', 'pacman'),
-    ('grok', 'mise'),
+    ('grok', 'pacman'),
     ('t3', 'groundwork'),
     ('herdr', 'pacman'),
     ('tailscale', 'pacman'),
@@ -161,6 +162,19 @@ def check_command(name, owner, environ, runner):
               'package': '', 'status': 'absent', 'detail': ''}
     home = environ.get('HOME', '')
     if owner == 'pacman':
+        if name in AGENT_ACCOUNT_COMMANDS and home:
+            dispatcher = os.path.join(agent_accounts_bin_dir(environ), name)
+            if os.path.isfile(dispatcher) and os.access(dispatcher, os.X_OK):
+                result['managed'] = dispatcher
+                if winner and same_file(winner, dispatcher):
+                    result['status'] = 'ok'
+                elif winner:
+                    result['status'] = 'shadowed'
+                    result['detail'] = 'omarchy agent-accounts provides %s' % dispatcher
+                else:
+                    result['status'] = 'missing'
+                    result['detail'] = '%s is not on PATH' % os.path.dirname(dispatcher)
+                return result
         unanswered = False
         for hit in hits:
             package = pacman_owner(hit, environ, runner)
@@ -183,19 +197,6 @@ def check_command(name, owner, environ, runner):
             result['detail'] = 'no package owns it'
         return result
     if owner == 'mise':
-        if name in AGENT_ACCOUNT_COMMANDS and home:
-            dispatcher = os.path.join(agent_accounts_bin_dir(environ), name)
-            if os.path.isfile(dispatcher) and os.access(dispatcher, os.X_OK):
-                result['managed'] = dispatcher
-                if winner and same_file(winner, dispatcher):
-                    result['status'] = 'ok'
-                elif winner:
-                    result['status'] = 'shadowed'
-                    result['detail'] = 'omarchy agent-accounts provides %s' % dispatcher
-                else:
-                    result['status'] = 'missing'
-                    result['detail'] = '%s is not on PATH' % os.path.dirname(dispatcher)
-                return result
         mise_env = dict(environ)
         mise_env.update(MISE_OFFLINE_ENV)
         code, out = runner(['mise', 'which', name], mise_env, home or None)

@@ -16,4 +16,4 @@ Moved from `AGENTS.md`. Decision: [0010](../decisions/0010-omarchy-plugins-from-
 
 ## Display panel precedence
 
-- Omarchy's Display panel (`Super+Ctrl+D`) owns monitor settings (`~/.local/state/omarchy/monitors/settings`). Because `~/.config/hypr/omacontrol.lua` is loaded after Omarchy's defaults, an `hl.monitor(...)` rule in `omacontrol.lua` silently overrides the Display panel on reload. `scripts/groundwork-doctor.py` warns (read-only) when it detects one.
+- `omacontrol.lua` loads before `default.hypr.toggles`, which applies Omarchy's Display panel (`Super+Ctrl+D`) saved monitor settings (`~/.local/state/omarchy/monitors/settings`) afterwards, so the panel's chosen mode, position, scale, and rotation win. An OmaControl `hl.monitor` rule only supplies fields the panel never set, such as `vrr`.

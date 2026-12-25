@@ -104,8 +104,8 @@
       ],
       "offer": "omarchy pkg add installs the system git-filter-repo. It counts only when git filter-repo -h lists --sensitive-data-removal. Then remove the per-user copy with mise unuse -g pipx:git-filter-repo.",
       "self_install": {
-        "needed": false,
-        "evidence": "System git-filter-repo 2.47.0-3 (/usr/bin/git-filter-repo) lists --sensitive-data-removal, --sdr in git filter-repo -h (checked 2026-12-25), meeting the groundwork-core history-purge bar without a per-user mise pipx copy (docs/git-filter-repo.md).",
+        "needed": true,
+        "evidence": "System git-filter-repo 2.47.0-3 (/usr/bin/git-filter-repo) lists --sensitive-data-removal, --sdr in git filter-repo -h (checked 2026-12-25), meeting the groundwork-core history-purge bar without a per-user mise pipx copy, though extra/git-filter-repo is not in omarchy-base.packages and setup's opt-in helper still falls back to mise use -g pipx:git-filter-repo when absent (docs/git-filter-repo.md).",
         "checked": "2026-12-25",
         "recheck": "2027-01-25"
       }

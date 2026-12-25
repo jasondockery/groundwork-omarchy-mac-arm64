@@ -25,7 +25,7 @@ Reproduction: `tests/fixtures/mise-wrapper-path-repro.sh` (a throwaway `MISE_DAT
 
 ## Status (rechecked 2026-12-25)
 
-Resolved upstream on Omarchy edge (`omarchy-dev 4.6.0.r9628.ga5e26bb-1`). `/usr/share/omarchy/default/bash/env-bootstrap` dropped mise's `command-wrappers/bin` and orders `~/.local/state/omarchy/agent-accounts/bin`, `~/.local/share/mise/shims`, and `~/.local/bin` ahead of `/usr/bin`. The `claude`, `codex`, and `grok` dispatchers exec `/usr/bin/omarchy-agent-account-exec`, which preserves that `PATH` order and execs the packaged `/usr/bin/{claude,codex,grok}` wrappers directly without going through mise command wrappers. In a login shell, `node` resolves to `~/.local/share/mise/shims/node` ahead of `/usr/bin/node`.
+Resolved upstream on Omarchy edge (`omarchy-dev 4.6.0.r9628.ga5e26bb-1`). `/usr/share/omarchy/default/bash/env-bootstrap` dropped mise's `command-wrappers/bin` and orders `~/.local/state/omarchy/agent-accounts/bin`, `~/.local/share/mise/shims`, and `~/.local/bin` ahead of `/usr/bin`. The `claude`, `codex`, and `grok` dispatchers exec `/usr/bin/omarchy-agent-account-exec`, which execs the next `claude`/`codex`/`grok` on `PATH` after the dispatchers (on the reference mini, the pacman packages `claude-code`, `openai-codex`, `grok-cli` in `/usr/bin`), with the dispatcher directory kept first. In a login shell, `node` resolves to `~/.local/share/mise/shims/node` ahead of `/usr/bin/node`.
 
 The `mise exec -- node` workaround is no longer needed for that path. The `node = "26"` pin stays in place because it still stops Omarchy's `node = "latest"` from bumping major versions on its own.
 

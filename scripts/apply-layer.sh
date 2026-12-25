@@ -1836,7 +1836,7 @@ if command -v chromium >/dev/null || brave_package_command; then
     echo "Bitwarden's official extension is registered for Chromium. Restart Chromium, approve it if prompted, and sign in in each profile."
   fi
 else
-  echo "Neither Chromium nor Brave is available; skipped its Bitwarden extension. Rerun setup after installing Brave."
+  echo "Neither Chromium nor Brave is installed, so the Bitwarden extension was not registered. Google Chrome is not covered; install Bitwarden from the Chrome Web Store, or rerun setup after installing Brave."
 fi
 
 # T3 Code comes from Omarchy's installer (decision 0020), the self-updating
