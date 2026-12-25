@@ -39,6 +39,12 @@ boundary lives.
   extending an existing journey, but compare each layer's runtime, setup
   cost, and flake rate first; no layer is universally faster. Fewer lines or
   more tests are not evidence of better detection.
+- A test added for a review finding passes the same admission, at the
+  cheapest boundary that reproduces the bug. Branch variants go to the
+  function boundary. A full entry-point test is admitted only when the bug is
+  in the wiring (ordering, privilege, saved state, or what passes between
+  components); a feature has one entry-point pin (section 4), added if
+  missing, not one per branch.
 - Delete a test only with the code it exercises, or with the replacing proof
   named and "Lost detection: none". Map each removed behavior, negative case,
   and boundary to replacement proof, run old and new on the same candidate,
@@ -115,13 +121,25 @@ output that separates exact values from estimates.
 - Tier by purpose: the change-proposal tier runs smoke, affected journeys,
   and fast integration and blocks; the post-merge tier runs the full journey
   suite and alerts; the scheduled tier runs deep suites and informs. The
-  repository owns the time budget for each tier. Timing-sensitive tests get a
-  deterministic clock or leave the blocking tier.
+  repository owns the time budget for each tier and declares the blocking
+  change-proposal tier's wall-clock budget in its `AGENTS.md`. Over budget,
+  shard by measured duration, then select affected tests, then slim the suite
+  (section 8); never merely raise the budget or a job timeout to absorb growth.
+  Timing-sensitive tests get a deterministic clock or leave the blocking tier.
 - Fix these smells instead of hiding them: overridden console error or warn,
-  filtered framework warnings, test-only branches in production code, and
-  silent logging sinks.
+  filtered framework warnings, test-only branches in production code, silent
+  logging sinks, and branch cases run through an expensive full entry-point
+  harness.
 - Re-importing a heavy module graph inside every test is a load-dependent
   flake. Import once at module scope and vary behavior through mocks.
+
+## 8. Slim a suite
+
+1. Measure per-file and per-test time from a hosted run.
+2. Run mutation testing on the modules that dominate the time to find which
+   slow tests catch breaks no other test catches.
+3. Delete or move tests only under the section 2 deletion rule.
+4. Report duration and mutation results before and after.
 
 ## Report
 

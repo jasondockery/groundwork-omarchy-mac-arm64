@@ -77,7 +77,8 @@ indiscriminate setup pass.
 
 Never hand-edit the executable search path, export runtime variables, or invent
 setup commands to work around the entrypoint. Repair the entrypoint and report
-it.
+it. An agent may offer to check or configure local developer setup when a
+developer wants it, and never modifies local developer configuration silently.
 
 ## Mutate coherently, then normalize
 
@@ -96,6 +97,13 @@ forces a rerun the correct order never needed.
 Assert structure, not layout. A test of configuration, workflow, or generated
 semantics parses its input and compares parsed values; an assertion a formatter
 can break is a defect in the test.
+
+Prefer deterministic linters and tests over prose rules whenever a requirement
+can be checked mechanically. Keep local Git hooks fast against the repository's
+own time budgets (for example, under 2 seconds for commit and under 5 seconds
+for push); heavier checks belong in explicit proof commands or hosted CI.
+Periodically run a Keep-or-Cut review to prune stale rules, hooks, and scripts
+that no longer earn their cost.
 
 ## Target the invariant under repair
 
@@ -158,9 +166,11 @@ that can make a destructive plan appear safe is a defect regardless of intent.
 
 Context compaction, a long background wait, or a resumed session does not
 preserve what was about to happen. The durable record is the owning issue or
-pull request and the instruction files, never the conversation. Compact or
-switch sessions only at a boundary such as a merge, verdict, or lane close,
-never mid-review or mid-proof.
+pull request and the instruction files, never the conversation. Keep repository
+truth in versioned Git documents (`AGENTS.md`, architecture decision records,
+and issues) rather than per-developer auto-memory plugins that drift across
+developers and models. Compact or switch sessions only at a boundary such as a
+merge, verdict, or lane close, never mid-review or mid-proof.
 
 After resuming:
 

@@ -187,8 +187,10 @@ coordinator's or maker's context grows long, switching at the boundaries
 1. Each role keeps a restart prompt current: its role and authority, files to
    read first, the owner's standing decisions, and open items with owner and
    what each waits on.
-2. The forge is the durable record. Working files are what a new session
-   rereads; none replaces the issue or pull request.
+2. The forge and versioned Git documents (`AGENTS.md`, architecture decision
+   records, and issues) are the durable record, not per-developer auto-memory
+   plugins that drift across developers and models. Working files are what a
+   new session rereads; none replaces the issue or pull request.
 3. Record the new session's identity where the lanes can find it. Agents do
    not relay messages between separate chats.
 4. The new session rereads each maker's latest report and the owning issues;
@@ -275,6 +277,10 @@ every role onto one frontier model.
 - Fast or priority service modes trade usage for latency and are off by
   default. Use one only with the responsible person's explicit approval for a
   time-critical task, and record it. Neither is the Fast tier.
+- Extended or persistent execution modes are strictly opt-in per bounded,
+  verifiable task and are never enabled globally by default. Use one only when
+  the responsible person explicitly opts in for a task with clear completion
+  criteria, and record it in the model record.
 - Pick from the tool's own model list at spawn time. Skip options that are not
   listed or that return an authentication or plan error.
 - Check the sandbox as well as the model: a maker that cannot write where the

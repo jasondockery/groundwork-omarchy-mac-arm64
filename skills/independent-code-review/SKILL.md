@@ -148,7 +148,9 @@ Core, every review:
 - Consumers of changed shared code, including unchanged readers.
 - Acceptance criteria item by item; an unrequested removal is a finding.
 - Tests prove the behavior: reverting it fails a committed test, and each
-  rejected input has a negative control.
+  rejected input has a negative control. An existing test that fails on the
+  revert satisfies this, as does a new test at the cheapest boundary that
+  reproduces the bug; never request tests for unreachable cases.
 - Docs, comments, and the pull request body match the code.
 - User-facing behavior and accessibility in every affected state.
 - Repository rules enforced by the repository's own guards.
@@ -193,6 +195,8 @@ clearance.
 | Medium | A real defect with limited reach, or a missing required proof. |
 | Low | A minor defect or gap that does not change the claimed behavior. |
 | Nit | Wording or clarity only. |
+
+Duplicate per-branch full entry-point tests are a Low test-cost finding.
 
 Report every finding seen in the round at once. No finding quota exists.
 

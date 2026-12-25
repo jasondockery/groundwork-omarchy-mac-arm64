@@ -45,6 +45,9 @@ scripts run by steps. Keep the workflow contract here.
   edges. Do not serialize independent jobs behind a static-check job; a gate
   waits for its slowest required job, not the sum of two.
 - Give every job a timeout, as `COMPASS.md` "Bound the work" requires.
+  `timeout-minutes` or its equivalent only guards against hangs: set it at
+  about twice the tier's declared budget and never raise it to absorb growth;
+  an over-budget tier follows the fix order in `testing-strategy` section 7.
   Cancel superseded runs of change-proposal gates. Deploy and other mutating
   workflows queue or coalesce and are never cancelled once mutation starts.
 - Produce expensive work once per run and hand it off by artifact or receipt.
