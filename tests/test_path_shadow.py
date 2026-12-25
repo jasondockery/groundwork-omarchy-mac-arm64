@@ -286,6 +286,48 @@ class PathShadowTest(unittest.TestCase):
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             ps.main(['rm'], self.environ())
 
+    def test_agent_accounts_dispatcher_is_managed_for_claude_codex_grok(self):
+        agent_bin = self.home / '.local/state/omarchy/agent-accounts/bin'
+        for name in ('claude', 'codex', 'grok'):
+            with self.subTest(command=name):
+                dispatcher = make_exe(agent_bin / name)
+                make_exe(self.pkg_bin / name)
+                result = self.check(name, 'mise', self.environ(agent_bin, self.pkg_bin))
+                self.assertEqual(result['status'], 'ok')
+                self.assertEqual(result['winner'], dispatcher)
+                self.assertEqual(result['managed'], dispatcher)
+
+    def test_vendor_copy_shadows_agent_accounts_dispatcher(self):
+        agent_bin = self.home / '.local/state/omarchy/agent-accounts/bin'
+        dispatcher = make_exe(agent_bin / 'claude')
+        vendor = make_exe(self.home / '.claude/local/claude')
+        env = self.environ(self.home / '.claude/local', agent_bin, self.pkg_bin)
+        result = self.check('claude', 'mise', env)
+        self.assertEqual(result['status'], 'shadowed')
+        self.assertEqual(result['winner'], vendor)
+        self.assertEqual(result['managed'], dispatcher)
+        self.assertIn('agent-accounts', result['detail'])
+
+    def test_agent_accounts_dispatcher_off_path_is_missing(self):
+        agent_bin = self.home / '.local/state/omarchy/agent-accounts/bin'
+        dispatcher = make_exe(agent_bin / 'grok')
+        result = self.check('grok', 'mise', self.environ(self.pkg_bin))
+        self.assertEqual(result['status'], 'missing')
+        self.assertEqual(result['managed'], dispatcher)
+
+    def test_opencode_uses_pacman_ownership_in_managed_list(self):
+        self.assertEqual(dict(ps.MANAGED)['opencode'], 'pacman')
+        exe = make_exe(self.pkg_bin / 'opencode')
+        self.owned.add(exe)
+        result = ps.scan(self.environ(self.pkg_bin), self.runner, commands=['opencode'], files=[])[0]
+        self.assertEqual(result['status'], 'ok')
+        self.assertEqual(result['package'], 'pkg-opencode')
+
+    def test_unowned_opencode_is_unmanaged(self):
+        make_exe(self.pkg_bin / 'opencode')
+        result = ps.scan(self.environ(self.pkg_bin), self.runner, commands=['opencode'], files=[])[0]
+        self.assertEqual(result['status'], 'unmanaged')
+
 
 if __name__ == '__main__':
     unittest.main()

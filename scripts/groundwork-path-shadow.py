@@ -13,7 +13,9 @@ For each managed command it compares the first PATH hit with the managed path:
   pacman      the first PATH hit that `pacman -Qoq` says a package owns (this
               covers apps Omarchy provides, per the Omarchy-first rule)
   mise        `mise which`, or the mise data directory (its command wrappers,
-              shims and installs)
+              shims and installs); for claude, codex and grok, Omarchy's
+              ~/.local/state/omarchy/agent-accounts/bin dispatcher is also
+              treated as managed
   groundwork  the path the Groundwork installer writes (T3 Code)
 
 When another entry wins, it names the shell files that put that directory on
@@ -41,7 +43,7 @@ import sys
 MANAGED = [
     ('claude', 'mise'),
     ('codex', 'mise'),
-    ('opencode', 'mise'),
+    ('opencode', 'pacman'),
     ('grok', 'mise'),
     ('t3', 'groundwork'),
     ('herdr', 'pacman'),
@@ -52,6 +54,8 @@ MANAGED = [
     ('bw', 'pacman'),
     ('obsidian', 'pacman'),
 ]
+# Subscription-account CLIs dispatched by Omarchy's agent-accounts wrappers.
+AGENT_ACCOUNT_COMMANDS = frozenset(('claude', 'codex', 'grok'))
 # Installers that source an env script instead of writing the directory.
 ENV_SCRIPTS = {'.cargo/bin': '.cargo/env'}
 STATUS_ORDER = ['shadowed', 'missing', 'unknown', 'unmanaged', 'ok', 'absent']
@@ -102,6 +106,13 @@ def mise_data_dir(environ):
     if environ.get('MISE_DATA_DIR'):
         return environ['MISE_DATA_DIR']
     return os.path.join(environ.get('XDG_DATA_HOME') or os.path.join(home, '.local/share'), 'mise')
+
+
+def agent_accounts_bin_dir(environ):
+    home = environ.get('HOME', '')
+    if not home:
+        return ''
+    return os.path.join(home, '.local/state/omarchy/agent-accounts/bin')
 
 
 def under(path, directory):
@@ -172,6 +183,19 @@ def check_command(name, owner, environ, runner):
             result['detail'] = 'no package owns it'
         return result
     if owner == 'mise':
+        if name in AGENT_ACCOUNT_COMMANDS and home:
+            dispatcher = os.path.join(agent_accounts_bin_dir(environ), name)
+            if os.path.isfile(dispatcher) and os.access(dispatcher, os.X_OK):
+                result['managed'] = dispatcher
+                if winner and same_file(winner, dispatcher):
+                    result['status'] = 'ok'
+                elif winner:
+                    result['status'] = 'shadowed'
+                    result['detail'] = 'omarchy agent-accounts provides %s' % dispatcher
+                else:
+                    result['status'] = 'missing'
+                    result['detail'] = '%s is not on PATH' % os.path.dirname(dispatcher)
+                return result
         mise_env = dict(environ)
         mise_env.update(MISE_OFFLINE_ENV)
         code, out = runner(['mise', 'which', name], mise_env, home or None)

@@ -747,19 +747,49 @@ brave_changes_needed() {
   brave_policy_current && return 1
   return 0
 }
-# The default browser as Omarchy names it (brave, chromium, ...), or nothing.
+# The default browser as Omarchy names it (brave, chromium, chrome, ...), or nothing.
 # `omarchy default browser` runs omarchy-default-browser.
 brave_current_default() {
   command -v omarchy-default-browser >/dev/null 2>&1 || return 0
   omarchy default browser 2>/dev/null || true
 }
+# Omarchy 4.6 fresh installs ship Google Chrome (default "chrome") instead of
+# Chromium; upgraded installs keep Chromium.
+is_omarchy_base_browser() {
+  case "${1:-}" in
+    chromium|chrome|google-chrome) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+omarchy_base_browser_id() {
+  local current
+  current=$(brave_current_default)
+  if [[ $current == chrome || $current == google-chrome ]]; then
+    echo chrome
+  elif ! command -v chromium >/dev/null 2>&1 &&
+    (command -v google-chrome-stable >/dev/null 2>&1 || command -v google-chrome >/dev/null 2>&1); then
+    echo chrome
+  else
+    echo chromium
+  fi
+}
+omarchy_base_browser_name() {
+  if [[ $(omarchy_base_browser_id) == chrome ]]; then
+    echo "Google Chrome"
+  else
+    echo "Chromium"
+  fi
+}
 # Say what the default actually is. A later brave-bin that fails its checks
 # stays installed when this run did not add it, and the default stays Brave.
 brave_default_sentence() {
+  local base_id base_name
+  base_id=$(omarchy_base_browser_id)
+  base_name=$(omarchy_base_browser_name)
   if [[ $(brave_current_default) == brave ]]; then
-    echo "Brave stays the default. To put Chromium back, run omarchy default browser chromium."
+    echo "Brave stays the default. To put $base_name back, run omarchy default browser $base_id."
   else
-    echo "Chromium stays the default."
+    echo "$base_name stays the default."
   fi
 }
 brave_fail() {
@@ -855,7 +885,7 @@ run_brave_installer() {
 }
 add_and_assess_brave() {
   if ! run_brave_installer; then
-    echo "omarchy-install-browser brave failed, so Chromium stays the default." >&2
+    echo "omarchy-install-browser brave failed, so $(omarchy_base_browser_name) stays the default." >&2
     brave_usable=0
     return 1
   fi
@@ -982,7 +1012,7 @@ privileged_changes_needed() {
     fi
   fi
   ! syncthing_linger_needed || return 0
-  if command -v chromium >/dev/null; then
+  if command -v chromium >/dev/null || brave_package_command; then
     chromium_extension_current || return 0
   fi
   if [[ $with_screen_sharing -eq 1 ]]; then
@@ -1786,9 +1816,9 @@ install_missing_brave
 # is the one Chromium's standalone lookup uses. No account state, profile
 # database, or forced-install policy is written. If Brave ignores the manifest,
 # that is reported from the machine; it is not fixed by forcing the extension.
-if command -v chromium >/dev/null; then
+if command -v chromium >/dev/null || brave_package_command; then
   if [[ $updating -eq 0 ]] || ! chromium_extension_current; then
-    # Chromium must traverse both directories even when setup uses umask 077.
+    # Chromium and Brave must traverse both directories even when setup uses umask 077.
     # Explicit modes also repair directories created by an earlier setup run.
     sudo install -d -m 755 "$chromium_dir" "$extension_dir"
     if ! sudo cmp -s "$extension_source" "$extension_dir/$bitwarden_extension"; then
@@ -1798,13 +1828,15 @@ if command -v chromium >/dev/null; then
   fi
   # Brave's brave-bin reads the same /usr/share/chromium/extensions manifest.
   # A Brave Flatpak or another brave command does not.
-  if brave_package_command; then
+  if command -v chromium >/dev/null && brave_package_command; then
     echo "Bitwarden's official extension is registered for Chromium and Brave. Restart each of them, approve it if prompted, and sign in in each profile."
+  elif brave_package_command; then
+    echo "Bitwarden's official extension is registered for Brave. Restart Brave, approve it if prompted, and sign in in each profile."
   else
     echo "Bitwarden's official extension is registered for Chromium. Restart Chromium, approve it if prompted, and sign in in each profile."
   fi
 else
-  echo "Chromium is unavailable; skipped its Bitwarden extension. Rerun setup after installing Chromium."
+  echo "Neither Chromium nor Brave is available; skipped its Bitwarden extension. Rerun setup after installing Brave."
 fi
 
 # T3 Code comes from Omarchy's installer (decision 0020), the self-updating
@@ -2546,10 +2578,12 @@ migrate_brave_to_omarchy() {
   fi
   # The failed check already printed its one line, naming the default.
   [[ $brave_usable -eq 1 ]] || return 1
-  echo "Brave now uses Omarchy's brave-bin package. Chromium stays installed. The Flatpak and ~/.var/app/$brave_flatpak were kept. Import data at brave://settings/importData."
+  echo "Brave now uses Omarchy's brave-bin package. $(omarchy_base_browser_name) stays installed. The Flatpak and ~/.var/app/$brave_flatpak were kept. Import data at brave://settings/importData."
 }
 migrate_default_browser_to_brave() {
-  local current
+  local current base_id base_name
+  base_id=$(omarchy_base_browser_id)
+  base_name=$(omarchy_base_browser_name)
   if ! omarchy default browser brave; then
     echo "omarchy default browser brave failed, so the default browser was not changed. $(brave_default_sentence)" >&2
     return 1
@@ -2559,7 +2593,7 @@ migrate_default_browser_to_brave() {
     echo "omarchy default browser brave did not leave Brave as the default (the default is ${current:-unknown})." >&2
     return 1
   fi
-  echo "Brave is the default browser. Chromium stays installed. Web apps open in Brave; sign-ins that exist only in Chromium stay there. To switch back, run omarchy default browser chromium."
+  echo "Brave is the default browser. $base_name stays installed. Web apps open in Brave; sign-ins that exist only in $base_name stay there. To switch back, run omarchy default browser $base_id."
 }
 if brave_installer_supports && ! brave_package_command; then
   brave_current=
@@ -2576,24 +2610,24 @@ if brave_installer_supports && ! brave_package_command; then
   if [[ -n $brave_current ]]; then
     offer_omarchy_migration brave-flatpak "Brave" "$brave_current" \
       "omarchy-install-browser brave" \
-      "Migrating runs omarchy-install-browser brave, then checks that brave-bin's ELF files and a short launch work on this kernel. Chromium stays installed. The Flatpak and ~/.var/app/$brave_flatpak are kept. Import bookmarks and passwords at brave://settings/importData. To undo a package this run adds, run omarchy-remove-browser brave." \
+      "Migrating runs omarchy-install-browser brave, then checks that brave-bin's ELF files and a short launch work on this kernel. $(omarchy_base_browser_name) stays installed. The Flatpak and ~/.var/app/$brave_flatpak are kept. Import bookmarks and passwords at brave://settings/importData. To undo a package this run adds, run omarchy-remove-browser brave." \
       migrate_brave_to_omarchy
   fi
 fi
 # Default browser (decision 0015). The first time a brave-bin passes both
-# checks on this page size, and Chromium (Omarchy's own default) is still the
-# default or no default is set (groundwork-core docs/browser.md), Groundwork
-# runs omarchy default browser brave itself, unless that
-# move was declined before. After that a default the user picks is left alone,
-# and a Brave that is not the default is only offered.
+# checks on this page size, and Omarchy's shipped base browser (Chromium or
+# Google Chrome) is still the default or no default is set (groundwork-core
+# docs/browser.md), Groundwork runs omarchy default browser brave itself, unless
+# that move was declined before. After that a default the user picks is left
+# alone, and a Brave that is not the default is only offered.
 if [[ $brave_usable -eq 1 ]]; then
   if ! command -v omarchy-default-browser >/dev/null; then
-    echo "omarchy-default-browser, which omarchy default browser runs, is missing, so Brave was not made the default. Chromium stays the default." >&2
+    echo "omarchy-default-browser, which omarchy default browser runs, is missing, so Brave was not made the default. $(omarchy_base_browser_name) stays the default." >&2
   else
     brave_default=$(brave_current_default)
     if [[ $brave_default == brave ]]; then
       :
-    elif [[ $brave_first_acceptance -eq 1 && ( $brave_default == chromium || -z $brave_default ) ]] &&
+    elif [[ $brave_first_acceptance -eq 1 ]] && (is_omarchy_base_browser "$brave_default" || [[ -z $brave_default ]]) &&
       ! migration_declined default-browser-brave; then
       migrate_default_browser_to_brave || true
     else
@@ -2601,7 +2635,7 @@ if [[ $brave_usable -eq 1 ]]; then
       offer_omarchy_migration default-browser-brave "Brave" \
         "not the default browser (the default is $brave_default)" \
         "the default browser via omarchy default browser brave" \
-        "This runs omarchy default browser brave. Chromium stays installed. Web apps then open in Brave, and sign-ins that exist only in Chromium stay there. To undo, run omarchy default browser chromium. Import data at brave://settings/importData if you want it." \
+        "This runs omarchy default browser brave. $(omarchy_base_browser_name) stays installed. Web apps then open in Brave, and sign-ins that exist only in $(omarchy_base_browser_name) stay there. To undo, run omarchy default browser $(omarchy_base_browser_id). Import data at brave://settings/importData if you want it." \
         migrate_default_browser_to_brave
     fi
   fi
@@ -2841,7 +2875,7 @@ else
   echo "FreeTube was not installed."
 fi
 if [[ $brave_usable -eq 1 ]]; then
-  echo "Brave is installed, and Chromium stays. See docs/apps.md."
+  echo "Brave is installed, and $(omarchy_base_browser_name) stays. See docs/apps.md."
 fi
 echo "Next time, run update-all for maintenance or groundwork-update for configuration only."
 echo "Open Obsidian with Super+Shift+O; finish vault, sync, and Bitwarden sign-in using docs/apps.md."

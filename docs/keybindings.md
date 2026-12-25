@@ -18,13 +18,25 @@ Omarchy owns the live keymap on this machine. This repo leaves it in place. Prac
 | `Super+Tab` / `Super+Shift+Tab` | Next/previous workspace on this monitor |
 | `Super+1` through `Super+0` | Select workspace on this monitor (`Super+0` is workspace 10) |
 | `Super+Shift+1` through `Super+Shift+0` | Move the current window to that workspace on this monitor |
+| `Super+Shift+F` | Open Folio (file manager) |
 | `Super+Shift+O` | Open Obsidian |
 | `Super+Shift+V` | Open or focus Antigravity Desktop |
+| `Super+Ctrl+X` | Agents panel |
+| `Super+Shift+Ctrl+A` | Pick default agent |
+| `Super+U` | Toggle agent workspace |
+| `Super+~` | Toggle Quake console |
+| `Super+M` | Minimize window to the dock |
+| `Super+Ctrl+D` | Display panel |
+| `Super+Ctrl+Alt+E` | World clock (Elsewhen) |
+| `Super+Shift+Ctrl+Alt+C` | Screenrecording with no audio |
+| `Alt+Space` / Right Alt hold | Toggle / push-to-talk dictation (when a dictation backend is installed) |
 | `Super+F12` | Toggle Hyprland `passthrough` submap (enter/exit) so `Super` shortcuts reach a remote Mac in Remmina |
 
-Stock directional desktop navigation uses arrows. To cycle without reaching for them, use `Alt+Tab` for windows or `Super+Tab` for workspaces. `Super+H/J/K/L` is not a stock directional keymap: `Super+K` already opens help and `Super+L` cycles the workspace between dwindle tiling, scrolling, and floating. This layer preserves those bindings. On Apple keyboards attached to this machine, `Super` is Command and `Alt` is Option.
+Stock directional desktop navigation uses arrows. To cycle without reaching for them, use `Alt+Tab` for windows or `Super+Tab` for workspaces. `Super+H/J/K/L` is not a stock directional keymap: `Super+K` already opens help and `Super+L` cycles the workspace between tiling (dwindle), floating, and scrolling (`Super+Alt+L` cycles back). This layer preserves those bindings. On Apple keyboards attached to this machine, `Super` is Command and `Alt` is Option.
 
-Omarchy 4.5 gives every monitor its own workspaces 1 through 10, so the workspace keys above act on the monitor you are using, as do `Super+Ctrl+Tab` (former workspace) and `Super` with the scroll wheel. With one display they behave as before. It also moved shortcuts you may have learned on 4.0: Calculator is `Super+Shift+Q`, Activity is `Super+Shift+T`, Network is `Super+Ctrl+N`, themes are `Super+Ctrl+T`, backgrounds are `Super+Ctrl+W`, and `Super+Alt+Space` opens Apps from the dock. Night Light no longer has a shortcut. For notifications, `Super+Comma` acts on the newest one instead of only dismissing it, `Super+Alt+Comma` dismisses the last one, `Super+Ctrl+Comma` hands you keyboard control of them, and silencing moved to `Super+Ctrl+Alt+Comma`. In a terminal, `Super+C` and `Super+V` send `Ctrl+Shift+C` and `Ctrl+Shift+V`. Edge builds can still report a 4.0-style version string, so press `Super+K` for the list your installed build actually has.
+Omarchy 4.5 gives every monitor its own workspaces 1 through 10, so the workspace keys above act on the monitor you are using, as do `Super+Ctrl+Tab` (former workspace) and `Super` with the scroll wheel. With one display they behave as before. It also moved shortcuts you may have learned on 4.0: Calculator is `Super+Shift+Q`, Activity is `Super+Shift+T`, Network is `Super+Ctrl+N`, themes are `Super+Ctrl+T`, backgrounds are `Super+Ctrl+W`, and `Super+Alt+Space` opens Apps from the dock. Night Light no longer has a shortcut. For notifications, `Super+Comma` acts on the newest one instead of only dismissing it, `Super+Alt+Comma` dismisses the last one, `Super+Ctrl+Comma` hands you keyboard control of them, and silencing moved to `Super+Ctrl+Alt+Comma`. In a terminal, `Super+C` and `Super+V` send `Ctrl+Shift+C` and `Ctrl+Shift+V`.
+
+Omarchy 4.6 changed `Super+L` to cycle tiling, floating, and scrolling, removed `Super+P`, moved the file manager to Folio (`Super+Shift+F`), and added the agent launcher/workspace (`Super+Ctrl+X`, `Super+Shift+Ctrl+A`, `Super+U`), Quake console (`Super+~`), dock minimize (`Super+M`), Display panel (`Super+Ctrl+D`), World clock (`Super+Ctrl+Alt+E`), silent screenrecording (`Super+Shift+Ctrl+Alt+C`), and dictation (`Alt+Space` / Right Alt hold). Press `Super+K` for the full list your installed build actually has.
 
 ## Apple Screen Sharing
 
@@ -79,4 +91,4 @@ Try one short loop: launch Herdr, split below and beside, focus each pane, renam
 
 The [original Groundwork curriculum](https://jasondockery.github.io/groundwork/) remains available for shell, Git, and agent-supervision practice. Its older keymap is not the keymap installed here. Mac/Linux/Windows parity and migration work are separate from this native Omarchy setup.
 
-References: [Omarchy hotkeys](https://github.com/omacom/omarchy/blob/quattro/manual/07-hotkeys.md), [Omarchy tmux config](https://github.com/omacom/omarchy/blob/quattro/config/tmux/tmux.conf), [Omarchy Herdr config](https://github.com/omacom/omarchy/blob/quattro/config/herdr/config.toml), and [T3 Code keybindings](https://github.com/pingdotgg/t3code/blob/main/docs/user/keybindings.md). Bindings reviewed on 2026-10-28 against Omarchy v4.5.0-rc2 (a release candidate; the installed edge build may differ), whose release notes list the moved shortcuts. `Super+Shift+V` for Antigravity was checked on 2026-11-27 against Omarchy `quattro` `default/hypr`: `Super+Shift+A` is ChatGPT and `Super+Shift+G` is Signal, and `Super+V` in a terminal is paste. `Super+F12`, `submap`, and `passthrough` were verified to have zero conflicts in `/usr/share/omarchy/default/hypr` and `~/.config/hypr` on the reference M1 mini (issue #173). `omarchy update` owns future changes.
+References: [Omarchy hotkeys](https://github.com/omacom/omarchy/blob/quattro/manual/07-hotkeys.md), [Omarchy tmux config](https://github.com/omacom/omarchy/blob/quattro/config/tmux/tmux.conf), [Omarchy Herdr config](https://github.com/omacom/omarchy/blob/quattro/config/herdr/config.toml), and [T3 Code keybindings](https://github.com/pingdotgg/t3code/blob/main/docs/user/keybindings.md). Bindings reviewed on 2026-12-25 against installed Omarchy edge `4.6.0.r9628.ga5e26bb-1` (`/usr/share/omarchy/default/hypr/bindings/*.lua`). `Super+Shift+V` for Antigravity was checked against Omarchy `quattro` `default/hypr`: `Super+Shift+A` is ChatGPT and `Super+Shift+G` is Signal, and `Super+V` in a terminal is paste. `Super+F12`, `submap`, and `passthrough` were verified to have zero conflicts in `/usr/share/omarchy/default/hypr` and `~/.config/hypr` on the reference M1 mini (issue #173). `omarchy update` owns future changes.

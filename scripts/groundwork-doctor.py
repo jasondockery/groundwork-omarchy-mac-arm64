@@ -33,6 +33,10 @@ Checks:
               without opening the database (issue #170). Warns when it exceeds
               512 MiB and points to the safe `thread` object store recovery step.
               Skipped when T3 Code's IndexedDB directory is absent.
+  display     read-only check for an active `hl.monitor(...)` rule in
+              ~/.config/hypr/omacontrol.lua, which loads after Omarchy's
+              Display panel (Super+Ctrl+D) and overrides it on reload (issue #177).
+              Skipped when omacontrol.lua is absent or sets no monitor rule.
   storage     TRIM through LUKS and the plocate prune drop-in (decision 0023).
               Each gap is printed with the command that fixes it. A directory
               property cannot choose a zstd level, so that check does not set
@@ -77,6 +81,7 @@ AGY_RECOMMENDED = (1, 5, 12)
 AGY_PROBE_SECONDS = 5
 AGY_VERSION = re.compile(r'(\d+)\.(\d+)\.(\d+)')
 T3_INDEXEDDB_WARN_BYTES = 512 * 1024 * 1024
+OMACONTROL_MONITOR_RULE = re.compile(r'\bhl\.monitor\s*\(')
 REMMINA_VNC_PLUGIN = Path('usr/lib/remmina/plugins/remmina-plugin-vnc.so')
 REMMINA_VNC_LIB_DIR = Path('usr/lib')
 REMMINA_VNC_LIB_GLOB = 'libvncclient.so*'
@@ -367,6 +372,41 @@ def t3_indexeddb_report(environ, warn_bytes=None):
     return ([], f'IndexedDB {rendered}')
 
 
+def omacontrol_lua_path(environ):
+    """Path to ~/.config/hypr/omacontrol.lua (respecting XDG_CONFIG_HOME), or None."""
+    config_home = environ.get('XDG_CONFIG_HOME') or ''
+    if not config_home:
+        home = environ.get('HOME') or ''
+        if not home:
+            return None
+        config_home = str(Path(home) / '.config')
+    return Path(config_home) / 'hypr' / 'omacontrol.lua'
+
+
+def omacontrol_monitor_report(environ):
+    """(problems, summary) when omacontrol.lua defines an hl.monitor rule, else None.
+
+    Read-only: checks whether OmaControl writes a monitor rule that loads after
+    Omarchy's Display panel (Super+Ctrl+D) and overrides it on reload.
+    """
+    path = omacontrol_lua_path(environ)
+    if path is None or path.is_symlink() or not path.is_file():
+        return None
+    try:
+        lines = path.read_text(encoding='utf-8', errors='replace').splitlines()
+    except OSError:
+        return None
+    for line in lines:
+        code = line.split('--', 1)[0]
+        if OMACONTROL_MONITOR_RULE.search(code):
+            return ([
+                f'{path} sets an hl.monitor rule that loads after Omarchy\'s Display panel '
+                '(Super+Ctrl+D) and overrides monitor settings on reload. Remove the monitor '
+                'rule from OmaControl so the Display panel owns monitor settings.'
+            ], '')
+    return None
+
+
 def temp_storage(environ):
     """(problems, summary) from scripts/groundwork-tmp.py, which sits next to this file."""
     path = Path(__file__).resolve().parent / 'groundwork-tmp.py'
@@ -418,6 +458,9 @@ def main(argv=None, environ=None):
     t3_indexeddb = t3_indexeddb_report(environ)
     if t3_indexeddb is not None:
         sections.append(('T3 Code', *t3_indexeddb))
+    omacontrol_monitor = omacontrol_monitor_report(environ)
+    if omacontrol_monitor is not None:
+        sections.append(('Display', *omacontrol_monitor))
     status = 0
     for label, problems, summary in sections:
         if args.brief:

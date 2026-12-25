@@ -649,6 +649,33 @@ class BraveInstallTests(unittest.TestCase):
         self.assertFalse((self.bin / 'brave').exists())
         self.assertTrue((self.bin / 'chromium').exists())
 
+    def test_chrome_default_without_chromium_writes_manifest_and_switches_to_brave(self):
+        (self.bin / 'chromium').unlink()
+        chrome = self.bin / 'google-chrome-stable'
+        chrome.write_text('#!/bin/sh\nexit 0\n')
+        chrome.chmod(0o755)
+        self.env['FIXTURE_DEFAULT_BROWSER'] = 'chrome'
+        result = self.run_install('--without-keyd', '--without-screen-sharing')
+        self.assertIn(OMARCHY_SET_DEFAULT, self.calls())
+        self.assertEqual((self.root / 'default-browser').read_text().strip(), 'brave')
+        manifest = self.root / 'usr/share/chromium/extensions' / f'{EXTENSION_ID}.json'
+        self.assertTrue(manifest.is_file())
+        self.assertIn('registered for Brave. Restart Brave,', result.stdout)
+        self.assertIn('Google Chrome stays installed.', result.stdout)
+        self.assertIn('omarchy default browser chrome', result.stdout)
+        self.assertIn('Brave is installed, and Google Chrome stays.', result.stdout)
+
+    def test_google_chrome_default_name_also_switches_to_brave(self):
+        (self.bin / 'chromium').unlink()
+        chrome = self.bin / 'google-chrome-stable'
+        chrome.write_text('#!/bin/sh\nexit 0\n')
+        chrome.chmod(0o755)
+        self.env['FIXTURE_DEFAULT_BROWSER'] = 'google-chrome'
+        result = self.run_install('--without-keyd', '--without-screen-sharing')
+        self.assertIn(OMARCHY_SET_DEFAULT, self.calls())
+        self.assertEqual((self.root / 'default-browser').read_text().strip(), 'brave')
+        self.assertIn('omarchy default browser chrome', result.stdout)
+
 
 class BraveSpecTests(unittest.TestCase):
     def test_brave_memory_exits_2_when_the_file_is_not_the_schema(self):

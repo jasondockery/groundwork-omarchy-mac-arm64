@@ -13,3 +13,7 @@ Moved from `AGENTS.md`. Decision: [0010](../decisions/0010-omarchy-plugins-from-
 ## Trackpad scroll precedence
 
 - If `mouse.lua` or `omacontrol.lua` sets `touchpad.natural_scroll` differently from the stowed `input.lua`, the file loaded later wins. If `hyprland.lua` does not load that file, the stowed `input.lua` still applies.
+
+## Display panel precedence
+
+- Omarchy's Display panel (`Super+Ctrl+D`) owns monitor settings (`~/.local/state/omarchy/monitors/settings`). Because `~/.config/hypr/omacontrol.lua` is loaded after Omarchy's defaults, an `hl.monitor(...)` rule in `omacontrol.lua` silently overrides the Display panel on reload. `scripts/groundwork-doctor.py` warns (read-only) when it detects one.
