@@ -3066,6 +3066,7 @@ def main(args):
         print('Synchronize and apply this Groundwork layer using saved setup choices.')
         if scope == 'all':
             print('Also run omarchy update, update listed Omarchy shell plugins, check T3 Code\'s staged and installed builds on kernels with pages larger than 4 KiB, and update the installed FreeTube user Flatpak. A Bitwarden user Flatpak is updated only when the feed has no bitwarden package.')
+            print('Without --check, update-all requires an interactive terminal on stdin, stdout, and stderr.')
             print(f'When Blip is opted in, update {BLIP_ID} only in an interactive terminal, without --yes, so its diff can be reviewed.')
             print('Finally, report Omarchy offers for apps Groundwork installs, managed commands shadowed on PATH, free space '
                   f'under or near Omarchy\'s 10 GiB update floor, and missing host tools, /tmp and scratch-root problems, or storage defaults (groundwork-doctor --brief). These never fail the update; set {SKIP_REPORTS_ENV}=1 to skip them.')
