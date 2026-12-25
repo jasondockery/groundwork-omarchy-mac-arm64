@@ -6,9 +6,12 @@ canonical local command finds (`python3 -B -m unittest discover -s tests`),
 assigns every test ID to exactly one shard, and runs only its own IDs. The
 local command is unchanged and still runs everything.
 
-  ci-test-shard.py run --shard N   run shard N of SHARDS (verbose, like CI before)
+  ci-test-shard.py run --shard N [--digest-file PATH]
+                                   run shard N of SHARDS (verbose, like CI before)
   ci-test-shard.py plan            print each shard's test count and estimate
   ci-test-shard.py list --shard N  print shard N's test IDs
+  ci-test-shard.py check-digests --digest-dir DIR
+                                   verify every shard wrote the same IDs sha256
 
 Assignment is deterministic: tests are taken heaviest first (ties by ID) and
 each goes to the shard with the least estimated time so far. A test's weight is
@@ -17,34 +20,41 @@ table gets DEFAULT_WEIGHT. A stale table only unbalances shards; it never drops
 a test, because the partition covers every discovered ID.
 
 `run` fails when discovery finds no tests, when the partition does not cover
-every discovered ID exactly once, or when the number of tests run differs from
-the number assigned. The workflow matrix must list 0..SHARDS-1;
-tests/test_ci_test_shard.py checks that against .github/workflows/ci.yml.
+every discovered ID exactly once, or when the number of tests accounted for
+(tests run plus class- and module-level SkipTest skips) differs from the number
+assigned. Each shard prints (and optionally writes) the sha256 of its sorted
+discovered ID list so the gate can verify every shard partitioned the same
+suite. The workflow matrix must list 0..SHARDS-1; tests/test_ci_test_shard.py
+checks that against .github/workflows/ci.yml.
 
 Exit status: 0 when the shard passed, 1 when a test failed or a check above
 failed, 2 for bad usage.
 """
 import argparse
+import hashlib
 from pathlib import Path
+import re
 import sys
 import unittest
 
 REPO = Path(__file__).resolve().parents[1]
 SHARDS = 8
+DIGEST_RE = re.compile(r'^[0-9a-f]{64}$')
 
-# Mean seconds per test, by test module, from hosted run 46025417431
-# (64b8f811, ubuntu-26.04, 992 logged tests, 1610 s of test time). Re-measure
-# from a hosted run's per-test log timestamps when shards drift apart.
+# Mean seconds per test, by test module, from hosted run 51745731410
+# (de03390f, ubuntu-26.04, 1053 of 1060 tests timed, 1647 s of test time).
+# Re-measure from a hosted run's per-test log timestamps when shards drift apart.
 WEIGHTS = {
-    'test_t3_install': 6.86,
-    'test_brave': 6.51,
-    'test_migration_offer': 5.38,
-    'test_install_keyd': 4.76,
-    'test_syncthing': 0.46,
-    'test_omarchy_plugins': 0.31,
-    'test_update': 0.20,
-    'test_commit_guard': 0.13,
-    'test_omarchy_feed_watch': 0.09,
+    'test_t3_install': 6.72,
+    'test_brave': 6.38,
+    'test_migration_offer': 4.76,
+    'test_install_keyd': 4.64,
+    'test_syncthing': 0.44,
+    'test_omarchy_plugins': 0.30,
+    'test_update': 0.21,
+    'test_commit_guard': 0.17,
+    'test_doctor': 0.09,
+    'test_omarchy_feed_watch': 0.08,
 }
 DEFAULT_WEIGHT = 0.05
 
@@ -96,6 +106,65 @@ def check_partition(test_ids, parts):
         raise AssertionError(f'partition mismatch: missing {sorted(missing)}, extra {sorted(extra)}')
 
 
+def suite_digest(test_ids):
+    """Return the sha256 hex digest of the sorted discovered test IDs."""
+    payload = '\n'.join(sorted(test_ids)).encode('utf-8')
+    return hashlib.sha256(payload).hexdigest()
+
+
+def check_digests(directory, shards=SHARDS):
+    """Verify every shard 0..shards-1 wrote the same valid sha256 digest."""
+    root = Path(directory)
+    digests = {}
+    missing = []
+    invalid = []
+    for index in range(shards):
+        path = root / f'shard-{index}.sha256'
+        if not path.is_file():
+            missing.append(str(index))
+            continue
+        value = path.read_text(encoding='utf-8').strip()
+        if not DIGEST_RE.fullmatch(value):
+            invalid.append(f'shard {index}: {value!r}')
+            continue
+        digests[index] = value
+    if missing:
+        raise AssertionError(f'missing shard digest files for shards: {", ".join(missing)}')
+    if invalid:
+        raise AssertionError(f'invalid shard digest(s): {", ".join(invalid)}')
+    unique = set(digests.values())
+    if len(unique) != 1:
+        summary = ', '.join(f'shard {i}={d[:12]}' for i, d in sorted(digests.items()))
+        raise AssertionError(f'shard discovered ID digests differ: {summary}')
+    return next(iter(unique))
+
+
+def fixture_skipped_count(cases, result):
+    """Count test cases skipped by setUpModule or setUpClass SkipTest.
+
+    unittest records a class- or module-level SkipTest as one _ErrorHolder in
+    result.skipped instead of incrementing result.testsRun for each test in
+    that class or module.
+    """
+    skipped_modules = set()
+    skipped_classes = set()
+    for test, _reason in result.skipped:
+        if isinstance(test, unittest.TestCase):
+            continue
+        test_id = test.id()
+        if test_id.startswith('setUpModule (') and test_id.endswith(')'):
+            skipped_modules.add(test_id[len('setUpModule ('):-1])
+        elif test_id.startswith('setUpClass (') and test_id.endswith(')'):
+            skipped_classes.add(test_id[len('setUpClass ('):-1])
+    if not skipped_modules and not skipped_classes:
+        return 0
+    return sum(
+        1 for case in cases
+        if case.__class__.__module__ in skipped_modules
+        or f'{case.__class__.__module__}.{case.__class__.__qualname__}' in skipped_classes
+    )
+
+
 def shard_suite(cases, shard, shards):
     ids = [case.id() for case in cases]
     if not ids:
@@ -106,24 +175,37 @@ def shard_suite(cases, shard, shards):
     check_partition(ids, parts)
     mine = set(parts[shard])
     # Keep discovery order so each class's tests stay together.
-    return unittest.TestSuite(case for case in cases if case.id() in mine), parts
+    selected = [case for case in cases if case.id() in mine]
+    return unittest.TestSuite(selected), parts, selected
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split('\n', 1)[0])
-    parser.add_argument('command', choices=['run', 'plan', 'list'])
+    parser.add_argument('command', choices=['run', 'plan', 'list', 'check-digests'])
     parser.add_argument('--shard', type=int)
+    parser.add_argument('--digest-file', help='write the discovered IDs sha256 to PATH (run only)')
+    parser.add_argument('--digest-dir', help='directory of shard-N.sha256 files (check-digests only)')
     parser.add_argument('--shards', type=int, default=SHARDS, help=argparse.SUPPRESS)
     parser.add_argument('--start-dir', default=str(REPO / 'tests'), help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
-    if args.command != 'plan' and args.shard is None:
+    if args.command in ('run', 'list') and args.shard is None:
         parser.error(f'{args.command} needs --shard')
     if args.shard is not None and not 0 <= args.shard < args.shards:
         parser.error(f'--shard must be 0..{args.shards - 1}')
+    if args.command == 'check-digests':
+        if not args.digest_dir:
+            parser.error('check-digests needs --digest-dir')
+        try:
+            digest = check_digests(args.digest_dir, args.shards)
+        except AssertionError as error:
+            print(f'ci-test-shard: {error}', file=sys.stderr)
+            return 1
+        print(f'all {args.shards} shards matched discovered IDs sha256: {digest}')
+        return 0
 
     cases = discover(args.start_dir)
     try:
-        suite, parts = shard_suite(cases, args.shard or 0, args.shards)
+        suite, parts, selected = shard_suite(cases, args.shard or 0, args.shards)
     except AssertionError as error:
         print(f'ci-test-shard: {error}', file=sys.stderr)
         return 1
@@ -135,16 +217,32 @@ def main(argv=None):
         print(f'total: {sum(len(p) for p in parts)} tests')
         return 0
     if args.command == 'list':
-        print('\n'.join(case.id() for case in suite))
+        print('\n'.join(case.id() for case in selected))
         return 0
 
-    expected = suite.countTestCases()
-    print(f'shard {args.shard} of {args.shards}: {expected} of {len(cases)} tests', flush=True)
+    digest = suite_digest([case.id() for case in cases])
+    if args.digest_file:
+        Path(args.digest_file).write_text(f'{digest}\n', encoding='utf-8')
+    expected = len(selected)
+    print(
+        f'shard {args.shard} of {args.shards}: {expected} of {len(cases)} tests '
+        f'(ids sha256: {digest})',
+        flush=True,
+    )
     result = unittest.TextTestRunner(verbosity=2).run(suite)
-    if result.testsRun != expected:
-        print(f'ci-test-shard: ran {result.testsRun} tests, expected {expected}', file=sys.stderr)
+    if not result.wasSuccessful():
         return 1
-    return 0 if result.wasSuccessful() else 1
+    fixture_skipped = fixture_skipped_count(selected, result)
+    accounted = result.testsRun + fixture_skipped
+    if accounted != expected:
+        print(
+            f'ci-test-shard: accounted for {accounted} tests '
+            f'({result.testsRun} run, {fixture_skipped} fixture-skipped), '
+            f'expected {expected}',
+            file=sys.stderr,
+        )
+        return 1
+    return 0
 
 
 if __name__ == '__main__':
