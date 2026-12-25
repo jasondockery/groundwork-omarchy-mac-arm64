@@ -336,6 +336,71 @@ class BitwardenProbeTests(FeedWatchFixture):
         self.assertIn('Groundwork no longer needs its own install', result.stdout)
 
 
+class ShellcheckProbeTests(FeedWatchFixture):
+    def setUp(self):
+        super().setUp()
+        self.table = TABLE
+        write_db(self.sync / 'omarchy.db', {'shellcheck': '0.11.0-1'})
+
+    def fake_pacman(self, qoq_body, q_body):
+        executable(self.bin / 'pacman',
+                   '#!/bin/sh\n'
+                   'case "$1" in\n'
+                   f'  -Qoq) {qoq_body} ;;\n'
+                   f'  -Q) {q_body} ;;\n'
+                   '  *) exit 9 ;;\n'
+                   'esac\n')
+
+    def test_shellcheck_owned_by_repo_package_is_aligned_and_quiet(self):
+        executable(self.bin / 'shellcheck')
+        self.fake_pacman('echo shellcheck', 'echo "error: package \'$2\' was not found" >&2; exit 1')
+        apps, _ = self.report()
+        self.assertTrue(apps['shellcheck']['aligned'])
+        self.assertIsNone(apps['shellcheck']['offer'])
+        self.assertNotIn('shellcheck', self.run_watch('report', '--brief').stdout)
+
+    def test_shellcheck_owned_by_aur_package_gets_the_move_offer(self):
+        executable(self.bin / 'shellcheck')
+        self.fake_pacman('echo shellcheck-bin', 'echo "shellcheck-bin 0.11.0-1"')
+        apps, _ = self.report()
+        self.assertFalse(apps['shellcheck']['aligned'])
+        self.assertIs(apps['shellcheck']['installed_by_groundwork'], True)
+        self.assertEqual(apps['shellcheck']['found_owner'], 'shellcheck-bin')
+        self.assertIn('omarchy pkg drop shellcheck-bin', apps['shellcheck']['offer']['text'])
+        self.assertIn('shellcheck (shellcheck): Omarchy provides omarchy/shellcheck 0.11.0-1',
+                      self.run_watch('report', '--brief').stdout)
+
+    def test_unowned_shellcheck_without_aur_package_is_not_offered(self):
+        # Installed via mise, cabal, or ~/.local/bin, not Groundwork's shellcheck-bin.
+        executable(self.bin / 'shellcheck')
+        self.fake_pacman('echo "error: No package owns $2" >&2; exit 1',
+                         'echo "error: package \'$2\' was not found" >&2; exit 1')
+        apps, _ = self.report()
+        self.assertFalse(apps['shellcheck']['aligned'])
+        self.assertIs(apps['shellcheck']['installed_by_groundwork'], False)
+        self.assertIsNone(apps['shellcheck']['offer'])
+        self.assertNotIn('shellcheck', self.run_watch('report', '--brief').stdout)
+
+    def test_unowned_shellcheck_with_aur_package_still_installed_is_offered(self):
+        executable(self.bin / 'shellcheck')
+        self.fake_pacman('echo "error: No package owns $2" >&2; exit 1',
+                         'echo "shellcheck-bin 0.11.0-1"')
+        apps, _ = self.report()
+        self.assertIs(apps['shellcheck']['installed_by_groundwork'], True)
+        self.assertIsNotNone(apps['shellcheck']['offer'])
+
+    def test_pacman_error_or_absence_offers_nothing(self):
+        executable(self.bin / 'shellcheck')
+        apps, _ = self.report()
+        self.assertIs(apps['shellcheck']['installed_by_groundwork'], False)
+        self.assertIsNone(apps['shellcheck']['offer'])
+        self.fake_pacman('echo "error: No package owns $2" >&2; exit 1',
+                         'echo "error: could not open database" >&2; exit 1')
+        apps, _ = self.report()
+        self.assertIs(apps['shellcheck']['installed_by_groundwork'], False)
+        self.assertIsNone(apps['shellcheck']['offer'])
+
+
 class OwnedCommandTests(FeedWatchFixture):
     def setUp(self):
         super().setUp()
@@ -564,7 +629,8 @@ class TableTests(unittest.TestCase):
         table = json.loads(TABLE.read_text())
         shellcheck = {app['id']: app for app in watch.load_table(TABLE)}['shellcheck']
         self.assertEqual({c['package'] for c in shellcheck['candidates']}, {'shellcheck'})
-        self.assertEqual(shellcheck['probe'], {'command': 'shellcheck', 'owner': 'shellcheck'})
+        self.assertEqual(shellcheck['probe'], {
+            'package': 'shellcheck-bin', 'command': 'shellcheck', 'owner': 'shellcheck'})
         self.assertEqual(shellcheck['self_install']['recheck'], '2027-01-25')
         self.assertIn('0021-default-host-tools.md', shellcheck['self_install']['evidence'] + shellcheck['doc'])
         self.assertIn('lsof', table['not_watched'])

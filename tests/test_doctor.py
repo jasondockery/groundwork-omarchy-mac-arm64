@@ -10,6 +10,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -261,6 +262,44 @@ class HostToolsTests(unittest.TestCase):
         self.assertIn('obsidian bw readelf lsof; do', apply)
         self.assertIn('sudo -n true 2>/dev/null; then', apply.split('install_shellcheck() {', 1)[1])
         self.assertEqual(dict((c, p) for c, p, _ in doctor.HOST_TOOLS)['shellcheck'], 'shellcheck-bin')
+
+    def test_install_shellcheck_omits_duplicate_fix_only_when_doctor_report_follows(self):
+        """update-all runs groundwork-doctor --brief afterwards, so install_shellcheck does not repeat the fix."""
+        apply = (REPO / 'scripts/apply-layer.sh').read_text()
+        start = apply.index('doctor_report_follows() {')
+        end = apply.index('\ninstall_shellcheck\n', start)
+        functions = apply[start:end]
+        (self.bin / 'shellcheck').unlink()
+        self.stub('omarchy', '#!/bin/sh\nexit 1\n')
+        cases = (
+            # (label, updating, update_plugins, skip_reports, sudo_ok, expect_fix_line)
+            ('setup-no-sudo', 0, 0, '', False, True),
+            ('setup-aur-fail', 0, 0, '', True, True),
+            ('layer-update-no-sudo', 1, 0, '', False, True),
+            ('layer-update-aur-fail', 1, 0, '', True, True),
+            ('update-all-no-sudo', 1, 1, '', False, False),
+            ('update-all-skip-0-no-sudo', 1, 1, '0', False, False),
+            ('update-all-aur-fail', 1, 1, '', True, False),
+            ('update-all-skip-reports-no-sudo', 1, 1, '1', False, True),
+            ('update-all-skip-reports-aur-fail', 1, 1, '1', True, True),
+        )
+        bash = shutil.which('bash')
+        self.assertIsNotNone(bash)
+        for label, updating, update_plugins, skip_reports, sudo_ok, expect_fix in cases:
+            with self.subTest(label):
+                self.stub('sudo', f'#!/bin/sh\nexit {0 if sudo_ok else 1}\n')
+                env = {'PATH': str(self.bin), 'GROUNDWORK_SKIP_REPORTS': skip_reports}
+                script = f'updating={updating}\nupdate_plugins={update_plugins}\n{functions}\ninstall_shellcheck\n'
+                result = subprocess.run([bash, '-euo', 'pipefail', '-c', script],
+                                        env=env, capture_output=True, text=True, timeout=10)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                expected_reason = ('shellcheck could not be installed from the AUR' if sudo_ok
+                                   else 'shellcheck is missing')
+                self.assertIn(expected_reason, result.stderr)
+                if expect_fix:
+                    self.assertIn('omarchy pkg aur add shellcheck-bin', result.stderr)
+                else:
+                    self.assertNotIn('omarchy pkg aur add shellcheck-bin', result.stderr)
 
     def agy_version(self, text, status=0):
         self.stub('agy', '#!/bin/sh\n'

@@ -116,6 +116,7 @@
       "doc": "docs/decisions/0021-default-host-tools.md",
       "groundwork_method": "omarchy pkg aur add shellcheck-bin (upstream's static aarch64 release), only when no shellcheck is on PATH (decision 0021)",
       "probe": {
+        "package": "shellcheck-bin",
         "command": "shellcheck",
         "owner": "shellcheck"
       },
