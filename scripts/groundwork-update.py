@@ -2312,8 +2312,10 @@ def managed_files(value, source):
 
 
 def interactive_terminal():
-    # Same pair omarchy plugin update uses before it will show a diff.
-    return os.isatty(0) and os.isatty(1)
+    # Require stdin, stdout, and stderr on a terminal: omarchy plugin update
+    # checks stdin and stdout, and run() attaches /dev/tty only when stdin
+    # and stderr are terminals.
+    return os.isatty(0) and os.isatty(1) and os.isatty(2)
 
 
 def plugin_is_listed(raw, plugin_id):
@@ -2443,8 +2445,9 @@ def run_reports(source):
     except KeyboardInterrupt:
         report_note('Reports cancelled. The update itself had already finished.')
     except BrokenPipeError:
-        # The reader went away (for example `update-all | head`). Point stdout at
-        # /dev/null so Python's final flush does not exit 120.
+        # The output stream closed (for example during a resume-update hand-off
+        # from an older updater whose stdout was piped). Point stdout at /dev/null
+        # so Python's final flush does not exit 120.
         discard_stdout()
         report_note('Reports stopped: the output was closed. The update itself had already finished.')
     except Exception as error:  # noqa: BLE001 - reports never fail update-all
@@ -2698,6 +2701,12 @@ def ffmpeg_shadow_hint():
 def update(scope, check=False):
     if platform.system() != 'Linux' or platform.machine() != 'aarch64' or not shutil.which('omarchy'):
         raise UpdateError('This updater requires Apple Silicon Omarchy. Use your platform entry point on other systems.')
+    if scope == 'all' and not check and not interactive_terminal():
+        raise UpdateError(
+            'update-all requires an interactive terminal (stdin, stdout, and stderr must all be a terminal; '
+            'piping or redirecting update-all counts as no interactive terminal) because omarchy update prompts '
+            'for confirmation. Rerun update-all in an interactive terminal without redirecting output.'
+        )
     with transaction() as lock:
         value = settings()
         source = Path(value['source'])
@@ -2713,6 +2722,7 @@ def update(scope, check=False):
         warnings = []
         try:
             print('Checking Groundwork repository updates…', flush=True)
+            # Keep the candidate ref isolated: --check and failed updates must not write refs/tags/*.
             git(source, 'fetch', '--no-tags', '--no-recurse-submodules', remote,
                 f'{merge}:{candidate_ref}', deadline=120)
             candidate = git(source, 'rev-parse', candidate_ref)
@@ -3057,6 +3067,7 @@ def main(args):
         print('Synchronize and apply this Groundwork layer using saved setup choices.')
         if scope == 'all':
             print('Also run omarchy update, update listed Omarchy shell plugins, check T3 Code\'s staged and installed builds on kernels with pages larger than 4 KiB, and update the installed FreeTube user Flatpak. A Bitwarden user Flatpak is updated only when the feed has no bitwarden package.')
+            print('Without --check, update-all requires an interactive terminal on stdin, stdout, and stderr.')
             print(f'When Blip is opted in, update {BLIP_ID} only in an interactive terminal, without --yes, so its diff can be reviewed.')
             print('Finally, report Omarchy offers for apps Groundwork installs, managed commands shadowed on PATH, free space '
                   f'under or near Omarchy\'s 10 GiB update floor, and missing host tools, /tmp and scratch-root problems, or storage defaults (groundwork-doctor --brief). These never fail the update; set {SKIP_REPORTS_ENV}=1 to skip them.')
