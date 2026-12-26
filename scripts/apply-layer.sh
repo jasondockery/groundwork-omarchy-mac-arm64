@@ -304,8 +304,8 @@ fi
 
 # Fail before installing packages or moving files when the checkout is incomplete.
 # The Bitwarden extension id and Brave policies are read from core, not a copy here.
-[[ -f "$root/keyd/default.conf" && -f "$root/packages/hypr/.config/hypr/input.lua" && -f "$root/packages/hypr/.config/hypr/passthrough.lua" && -f "$root/scripts/seed-obsidian.py" && -f "$root/scripts/groundwork-screen-share.py" && -f "$root/scripts/groundwork-syncthing.py" && -f "$root/scripts/omarchy-plugins.py" && -f "$root/scripts/groundwork-node-pin.py" && -f "$root/scripts/groundwork-commit-guard.py" && -f "$root/scripts/groundwork-grep-threads.py" && -f "$root/scripts/groundwork-tmp.py" && -f "$root/scripts/groundwork-storage.py" && -f "$root/scripts/groundwork-antigravity.py" && -f "$root/scripts/groundwork-rex.py" && -f "$root/config/plocate-updatedb.service.d.conf" && -f "$root/config/groundwork-easyeffects.service" && -f "$root/config/groundwork-antigravity.lua" && -f "$root/config/rex-init.lua" && -f "$root/core/browser/brave.json" && ! -L "$root/core/browser/brave.json" ]] || {
-  echo "The checkout is incomplete: keyd config, Hyprland input override, Hyprland passthrough override, Obsidian helper, Syncthing helper, plugin helper, Node pin helper, commit guard helper, grep threads helper, temp storage helper, storage helper, Antigravity helper, Rex helper, plocate drop-in, EasyEffects unit, Antigravity binding, Rex default config, or Brave spec is missing." >&2
+[[ -f "$root/keyd/default.conf" && -f "$root/packages/hypr/.config/hypr/input.lua" && -f "$root/packages/hypr/.config/hypr/passthrough.lua" && -f "$root/scripts/seed-obsidian.py" && -f "$root/scripts/groundwork-screen-share.py" && -f "$root/scripts/groundwork-syncthing.py" && -f "$root/scripts/omarchy-plugins.py" && -f "$root/scripts/groundwork-node-pin.py" && -f "$root/scripts/groundwork-commit-guard.py" && -f "$root/scripts/groundwork-git-credential.py" && -f "$root/scripts/groundwork-grep-threads.py" && -f "$root/scripts/groundwork-tmp.py" && -f "$root/scripts/groundwork-storage.py" && -f "$root/scripts/groundwork-antigravity.py" && -f "$root/scripts/groundwork-rex.py" && -f "$root/config/plocate-updatedb.service.d.conf" && -f "$root/config/groundwork-easyeffects.service" && -f "$root/config/groundwork-antigravity.lua" && -f "$root/config/rex-init.lua" && -f "$root/core/browser/brave.json" && ! -L "$root/core/browser/brave.json" ]] || {
+  echo "The checkout is incomplete: keyd config, Hyprland input override, Hyprland passthrough override, Obsidian helper, Syncthing helper, plugin helper, Node pin helper, commit guard helper, git credential helper, grep threads helper, temp storage helper, storage helper, Antigravity helper, Rex helper, plocate drop-in, EasyEffects unit, Antigravity binding, Rex default config, or Brave spec is missing." >&2
   exit 1
 }
 
@@ -2437,6 +2437,14 @@ python3 "$root/scripts/groundwork-grep-threads.py" apply ||
 # groundwork-commit-guard off. A failure here is reported but does not stop setup.
 python3 "$root/scripts/groundwork-commit-guard.py" apply --guard "$root/core/commit-guard/commit-identity-guard.sh" ||
   echo "The commit identity guard was not fully applied. Run groundwork-update after fixing the message above." >&2
+
+# Owner-routed GitHub HTTPS credentials (issue #187, groundwork-core/git-credential).
+# Calls core/git-credential/setup-github-https.sh only for mapped accounts logged in
+# to gh; skips unlogged-in accounts cleanly without leaving the helper active for
+# them or writing SSH-to-HTTPS insteadOf rewrites. A failure here is reported and
+# does not stop setup.
+python3 "$root/scripts/groundwork-git-credential.py" apply ||
+  echo "GitHub HTTPS credentials were not fully applied. Run groundwork-update after fixing the message above." >&2
 
 # Opt-in, per-user git-filter-repo for history purges. See docs/git-filter-repo.md. The helper
 # never needs root and never runs a history rewrite.

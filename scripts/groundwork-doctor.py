@@ -36,6 +36,10 @@ Checks:
   syncthing   read-only groundwork-obsidian folder state from
               scripts/groundwork-syncthing.py (issue #115). Skipped when neither
               syncthing nor syncthing.json is present.
+  github https owner-routed GitHub HTTPS credentials via
+              core/git-credential/check-github-https.sh --root ~/code --root
+              ~/worktrees (issue #187). Skipped when neither gh nor
+              github-https.gitconfig is present.
   storage     TRIM through LUKS and the plocate prune drop-in (decision 0023).
               Each gap is printed with the command that fixes it. A directory
               property cannot choose a zstd level, so that check does not set
@@ -398,6 +402,20 @@ def syncthing_report(environ):
         return [f'The check could not run: {error}'], ''
 
 
+def git_credential_report(environ):
+    """(problems, summary) from scripts/groundwork-git-credential.py, or None when absent."""
+    path = Path(__file__).resolve().parent / 'groundwork-git-credential.py'
+    if not path.is_file():
+        return None
+    spec = importlib.util.spec_from_file_location('groundwork_git_credential_doctor', path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    try:
+        return module.report(environ)
+    except OSError as error:
+        return [f'The check could not run: {error}'], ''
+
+
 def storage_report(environ, brief):
     """(text, failed). A missing helper is a reported problem, not a traceback."""
     if STORAGE is None:
@@ -438,6 +456,9 @@ def main(argv=None, environ=None):
     syncthing = syncthing_report(environ)
     if syncthing is not None:
         sections.append(('Syncthing', *syncthing))
+    git_credential = git_credential_report(environ)
+    if git_credential is not None:
+        sections.append(('GitHub HTTPS', *git_credential))
     status = 0
     for label, problems, summary in sections:
         if args.brief:
