@@ -2011,9 +2011,9 @@ class T3GateTests(unittest.TestCase):
         self.app.write_bytes(data)
         self.app.chmod(0o755)
 
-    def stage(self, data, version=CANDIDATE, sha512=None):
+    def stage(self, data, version=CANDIDATE, sha512=None, name=None):
         self.pending.mkdir(parents=True, exist_ok=True)
-        name = f'T3-Code-{version}-arm64.AppImage'
+        name = name or f'T3-Code-{version}-arm64.AppImage'
         (self.pending / name).write_bytes(data)
         (self.pending / 'update-info.json').write_text(json.dumps(
             {'fileName': name, 'sha512': sha512 or appimage_sha512(data), 'isAdminRightsRequired': False}))
@@ -2453,6 +2453,59 @@ class T3GateTests(unittest.TestCase):
         self.assertTrue(staged.is_file())
         self.assertTrue((self.pending / 'update-info.json').is_file())
 
+    def test_staged_nightly_build_that_passes_stays_staged(self):
+        self.install(fake_appimage())
+        for name in ('T3-Code-Nightly-arm64.AppImage', 'T3-Code-Nightly-aarch64.AppImage'):
+            with self.subTest(name=name):
+                staged = self.stage(fake_appimage(CANDIDATE), name=name)
+                completed, warnings, output = self.gate()
+                self.assertEqual(warnings, [])
+                self.assertIn(f'T3 Code staged {CANDIDATE} checked', completed)
+                self.assertIn('T3 Code applies it when it quits', output)
+                self.assertTrue(staged.is_file())
+                self.assertTrue((self.pending / 'update-info.json').is_file())
+                staged.unlink()
+
+    def test_staged_nightly_build_smoke_mismatch_warns(self):
+        self.install(fake_appimage())
+        staged = self.stage(fake_appimage(CANDIDATE, smoke='wrong'), name='T3-Code-Nightly-arm64.AppImage')
+        _, warnings, _ = self.gate()
+        self.assertEqual(len(warnings), 1)
+        self.assertIn(f'printed 0.0.0-nightly.wrong, not {CANDIDATE}', warnings[0])
+        self.assertTrue(staged.is_file())
+        self.assertFalse((self.state / 't3-rejected.json').exists())
+
+    def test_rejected_staged_nightly_build_remembers_real_version_not_nightly(self):
+        self.install(fake_appimage())
+        self.gate()
+        staged = self.stage(fake_appimage(CANDIDATE, smoke='crash'), name='T3-Code-Nightly-arm64.AppImage')
+        completed, warnings, _ = self.gate()
+        self.assertEqual(warnings, [])
+        self.assertIn(f'T3 Code staged {CANDIDATE} rejected and removed', completed)
+        self.assertFalse(staged.exists())
+        self.assertFalse((self.pending / 'update-info.json').exists())
+        self.assertEqual(self.rejected(), {'rule': '0020', '16384': [CANDIDATE],
+                                           'reasons': {'16384': {CANDIDATE: 'smoke-crash'}}})
+        # A runtime rejection before extraction has no semver to remember, and never remembers "Nightly".
+        (self.state / 't3-rejected.json').unlink(missing_ok=True)
+        staged = self.stage(fake_appimage(CANDIDATE, load='bad'), name='T3-Code-Nightly-arm64.AppImage')
+        completed, warnings, _ = self.gate()
+        self.assertEqual(warnings, [])
+        self.assertIn('T3 Code staged T3-Code-Nightly-arm64.AppImage rejected and removed', completed)
+        self.assertFalse(staged.exists())
+        self.assertFalse((self.state / 't3-rejected.json').exists())
+
+    def test_staged_nightly_sha512_mismatch_is_removed_and_not_remembered(self):
+        self.install(fake_appimage())
+        staged = self.stage(fake_appimage(CANDIDATE), sha512=appimage_sha512(b'something else'),
+                            name='T3-Code-Nightly-arm64.AppImage')
+        _, warnings, _ = self.gate()
+        self.assertEqual(len(warnings), 1)
+        self.assertIn('did not match its sha512 and was removed', warnings[0])
+        self.assertFalse(staged.exists())
+        self.assertFalse((self.pending / 'update-info.json').exists())
+        self.assertFalse((self.state / 't3-rejected.json').exists())
+
     def test_rejected_staged_build_is_removed_and_remembered(self):
         cases = (
             (dict(load='t3code'), 'misaligned-load', 'ELF file(s) cannot be mapped (t3code)'),
@@ -2523,7 +2576,17 @@ class T3GateTests(unittest.TestCase):
         self.install(fake_appimage())
         self.pending.mkdir(parents=True)
         info = self.pending / 'update-info.json'
-        for record in ({'fileName': '../../evil.AppImage', 'sha512': 'x'}, {'fileName': 'T3-Code-1.AppImage'}, []):
+        for record in ({'fileName': '../../evil.AppImage', 'sha512': 'x'},
+                       {'fileName': 'T3-Code-1.AppImage', 'sha512': 'x'},
+                       {'fileName': 'T3-Code-Nightly-arm64.AppImage'},
+                       {'fileName': 'T3-Code-Nightly-arm64.AppImage', 'sha512': ''},
+                       {'fileName': 'T3-Code-Nightly-arm64.AppImage', 'sha512': '   '},
+                       {'fileName': 'T3-Code-Nightly-arm64.AppImage', 'sha512': 123},
+                       {'fileName': 'T3-Code-Nightly-x86_64.AppImage', 'sha512': 'x'},
+                       {'fileName': 'T3-Code-Nightly-foo.AppImage', 'sha512': 'x'},
+                       {'fileName': 'T3-Code-Beta-arm64.AppImage', 'sha512': 'x'},
+                       {'fileName': 123, 'sha512': 'x'},
+                       []):
             with self.subTest(record=record):
                 info.write_text(json.dumps(record))
                 _, warnings, _ = self.gate()
@@ -2532,12 +2595,15 @@ class T3GateTests(unittest.TestCase):
                 self.assertTrue(info.exists())
         target = self.root / 'elsewhere.AppImage'
         target.write_bytes(fake_appimage(CANDIDATE, smoke='crash'))
-        name = f'T3-Code-{CANDIDATE}-arm64.AppImage'
-        (self.pending / name).symlink_to(target)
-        info.write_text(json.dumps({'fileName': name, 'sha512': appimage_sha512(target.read_bytes())}))
-        _, warnings, _ = self.gate()
-        self.assertIn('is a symbolic link', warnings[0])
-        self.assertTrue(target.exists())
+        for name in (f'T3-Code-{CANDIDATE}-arm64.AppImage', 'T3-Code-Nightly-arm64.AppImage'):
+            with self.subTest(symlink=name):
+                link = self.pending / name
+                link.symlink_to(target)
+                info.write_text(json.dumps({'fileName': name, 'sha512': appimage_sha512(target.read_bytes())}))
+                _, warnings, _ = self.gate()
+                self.assertIn('is a symbolic link', warnings[0])
+                self.assertTrue(target.exists())
+                link.unlink()
 
     def test_nothing_staged_or_still_downloading_is_quiet(self):
         self.install(fake_appimage())
@@ -2570,12 +2636,22 @@ class T3GateTests(unittest.TestCase):
 
     def test_file_names_and_versions(self):
         version = updater.t3_appimage_version
+        is_nightly = updater.t3_is_nightly_appimage
         self.assertEqual(version(f'T3-Code-{CANDIDATE}-arm64.AppImage'), CANDIDATE)
+        self.assertEqual(version(f'T3-Code-Nightly-{CANDIDATE}-arm64.AppImage'), CANDIDATE)
         self.assertEqual(version('T3-Code-0.1.5.AppImage'), '0.1.5')
         self.assertEqual(version('T3-Code-0.1.5-arm64.AppImage'), '0.1.5')
-        for name in ('T3-Code-0.1.5-x86_64.AppImage', '../T3-Code-0.1.5.AppImage', 'T3-Code-.AppImage',
-                     'T3-Code-0.1.5-arm64.AppImage.zsync', None, 'T3-Code-0.1.5/x.AppImage'):
+        for name in ('T3-Code-Nightly-arm64.AppImage', 'T3-Code-Nightly-aarch64.AppImage',
+                     'T3-Code-Nightly.AppImage'):
             self.assertIsNone(version(name), name)
+            self.assertTrue(is_nightly(name), name)
+        for name in ('T3-Code-0.1.5-x86_64.AppImage', '../T3-Code-0.1.5.AppImage', 'T3-Code-.AppImage',
+                     'T3-Code-0.1.5-arm64.AppImage.zsync', None, 123, 'T3-Code-0.1.5/x.AppImage',
+                     'T3-Code-Nightly-x86_64.AppImage', 'T3-Code-Nightly-foo.AppImage',
+                     'T3-Code-nightly-arm64.AppImage', 'T3-Code-Other-arm64.AppImage',
+                     '../T3-Code-Nightly-arm64.AppImage', 'T3-Code-Nightly-arm64.AppImage.zsync'):
+            self.assertIsNone(version(name), name)
+            self.assertFalse(is_nightly(name), name)
 
     def test_nightly_versions_follow_omarchys_selection(self):
         self.releases = {CANDIDATE: b'', INSTALLED: b''}

@@ -1758,16 +1758,31 @@ def t3_last_good_dir():
     return STATE / 't3'
 
 
-def t3_appimage_version(name):
-    """The version in an AppImage file name (T3-Code-<version>[-arm64].AppImage), or None."""
-    if not T3_APPIMAGE_NAME.fullmatch(name or ''):
+def t3_appimage_stem(name):
+    """The stem of a T3 Code AppImage file name (without arch suffix), or None."""
+    if not isinstance(name, str) or not T3_APPIMAGE_NAME.fullmatch(name):
         return None
     stem = name[len('T3-Code-'):-len('.AppImage')]
     for arch in ('-arm64', '-aarch64'):
         if stem.endswith(arch):
             stem = stem[:-len(arch)]
             break
+    return stem
+
+
+def t3_appimage_version(name):
+    """The version in an AppImage file name (T3-Code-[Nightly-]<version>[-arm64].AppImage), or None."""
+    stem = t3_appimage_stem(name)
+    if not stem:
+        return None
+    if stem.startswith('Nightly-'):
+        stem = stem[len('Nightly-'):]
     return stem if T3_SEMVER.fullmatch(stem) else None
+
+
+def t3_is_nightly_appimage(name):
+    """True when `name` is an unversioned Nightly AppImage (T3-Code-Nightly[-arm64|-aarch64].AppImage)."""
+    return t3_appimage_stem(name) == 'Nightly'
 
 
 def t3_sha512(path):
@@ -2031,7 +2046,8 @@ def t3_check_pending(page, completed, warnings):
     name = info.get('fileName') if isinstance(info, dict) else None
     sha512 = info.get('sha512') if isinstance(info, dict) else None
     version = t3_appimage_version(name)
-    if not version or not isinstance(sha512, str):
+    is_nightly = version is None and t3_is_nightly_appimage(name)
+    if (not version and not is_nightly) or not isinstance(sha512, str) or not sha512.strip():
         warnings.append(f'T3 Code staged update not checked: {info_path} does not name a T3 Code AppImage and its sha512.')
         return
     staged = pending / name
@@ -2046,28 +2062,30 @@ def t3_check_pending(page, completed, warnings):
         for path in (staged, info_path):
             path.unlink(missing_ok=True)
 
-    if version in rejected_t3(page):
+    if version and version in rejected_t3(page):
         remove()
         print(f'T3 Code {version} was staged again and is still rejected on {page // 1024} KiB pages; '
               'removed it from the pending update.', flush=True)
         completed.append(f'T3 Code staged {version} removed (rejected)')
         return
-    print(f'Checking the staged T3 Code {version} for {page // 1024} KiB pages…', flush=True)
+    label = version or name
+    print(f'Checking the staged T3 Code {label} for {page // 1024} KiB pages…', flush=True)
     result = t3_check_appimage(staged, page, version=version, sha512=sha512)
+    reported = result.version or label
     if result.status == 'pass':
-        print(f'T3 Code {version} passed; T3 Code applies it when it quits.', flush=True)
-        completed.append(f'T3 Code staged {version} checked')
+        print(f'T3 Code {reported} passed; T3 Code applies it when it quits.', flush=True)
+        completed.append(f'T3 Code staged {reported} checked')
     elif result.status == 'reject':
-        print(t3_hold(page, version, result.reason, result.detail), flush=True)
+        print(t3_hold(page, result.version, result.reason, result.detail), flush=True)
         remove()
         print(f'Removed {staged.name} and update-info.json from {pending}.', flush=True)
-        completed.append(f'T3 Code staged {version} rejected and removed')
+        completed.append(f'T3 Code staged {reported} rejected and removed')
     elif result.sha512 is not None and sha512 != result.sha512:
         # A staged file that does not match its own record is never applied unchecked.
         remove()
-        warnings.append(f'T3 Code staged {version} did not match its sha512 and was removed; T3 Code downloads it again.')
+        warnings.append(f'T3 Code staged {reported} did not match its sha512 and was removed; T3 Code downloads it again.')
     else:
-        warnings.append(f'T3 Code staged {version} was not checked: {result.detail}. It stays staged, and '
+        warnings.append(f'T3 Code staged {reported} was not checked: {result.detail}. It stays staged, and '
                         'T3 Code applies it unchecked when it quits; rerun update-all before quitting T3 Code.')
 
 
