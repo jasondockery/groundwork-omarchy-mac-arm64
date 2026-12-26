@@ -180,9 +180,19 @@ def verify_lock():
         raise UpdateError('Run ./install.sh or the installed update command; direct apply requires its transaction lock.') from error
 
 
+def owned_by_updater(path):
+    """True when path is a regular UTF-8 file containing MARKER."""
+    if path.is_symlink() or not path.is_file():
+        return False
+    try:
+        return MARKER in path.read_text(encoding='utf-8')
+    except (OSError, UnicodeDecodeError):
+        return False
+
+
 def atomic_write(path, content, mode=0o600, owned=False):
     private_parent(path)
-    if path.exists() and owned and MARKER not in path.read_text():
+    if path.exists() and owned and not owned_by_updater(path):
         raise UpdateError(f'An existing command belongs to another setup: {path}. Preserve it before installing this updater.')
     fd, temporary = tempfile.mkstemp(prefix=f'.{path.name}.', dir=path.parent)
     try:
@@ -358,7 +368,7 @@ def validate_registration(source):
     for path in [Path.home() / '.local/lib/groundwork/omarchy-update.py',
                  Path.home() / '.local/bin/groundwork-update', Path.home() / '.local/bin/update-all']:
         check_path(path)
-        if path.exists() and (not path.is_file() or MARKER not in path.read_text()):
+        if path.exists() and not owned_by_updater(path):
             raise UpdateError(f'An existing command belongs to another setup: {path}. Preserve it before installing this updater.')
     return previous
 
@@ -438,15 +448,9 @@ def register_doctor(source):
     command = Path.home() / '.local/bin/groundwork-doctor'
     script = source / 'scripts/groundwork-doctor.py'
     check_path(command.parent)
-    # A symlink, directory or other non-regular file, or a regular file without
-    # the marker (text or binary), belongs to someone else.
-    foreign = command.is_symlink() or (command.exists() and not command.is_file())
-    if not foreign and command.is_file():
-        try:
-            foreign = MARKER.encode() not in command.read_bytes()
-        except OSError:
-            foreign = True
-    if foreign:
+    # A symlink, directory or other non-regular file, or a regular file that is
+    # not valid UTF-8 with the marker, belongs to someone else.
+    if (command.exists() or command.is_symlink()) and not owned_by_updater(command):
         print(f'{command} belongs to another setup and was left alone. '
               f'Run python3 {shlex.quote(str(script))} for the same checks.', file=sys.stderr)
         return

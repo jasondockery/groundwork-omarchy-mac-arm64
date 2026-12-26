@@ -1007,11 +1007,14 @@ python3 "{self.source}/scripts/groundwork-update.py" register "{self.source}" 1 
         target = self.root / 'other-doctor'
         target.write_text(f'#!/bin/sh\n{updater.MARKER}\n')
         binary = b'\x7fELF\xff\xfe\x00' + bytes(range(256))
+        binary_with_marker = b'\x7fELF\xff\xfe' + updater.MARKER.encode() + b'\x80\xff'
         for label, make, check in (
                 ('symlink', lambda: command.symlink_to(target),
                  lambda: self.assertEqual(os.readlink(command), str(target))),
                 ('binary', lambda: command.write_bytes(binary),
-                 lambda: self.assertEqual(command.read_bytes(), binary))):
+                 lambda: self.assertEqual(command.read_bytes(), binary)),
+                ('non-utf8-with-marker', lambda: command.write_bytes(binary_with_marker),
+                 lambda: self.assertEqual(command.read_bytes(), binary_with_marker))):
             with self.subTest(label):
                 command.unlink()
                 make()
@@ -1020,6 +1023,16 @@ python3 "{self.source}/scripts/groundwork-update.py" register "{self.source}" 1 
                 check()
                 self.assertIn('left alone', errors.getvalue())
         self.assertEqual(target.read_text(), f'#!/bin/sh\n{updater.MARKER}\n')
+
+    def test_non_utf8_file_with_marker_is_refused_as_foreign_not_unicode_error(self):
+        binary_with_marker = b'\x7fELF\xff\xfe' + updater.MARKER.encode() + b'\x80\xff'
+        command = self.home / '.local/bin/update-all'
+        command.write_bytes(binary_with_marker)
+        with self.assertRaisesRegex(updater.UpdateError, 'another setup'):
+            updater.atomic_write(command, f'#!/bin/sh\n{updater.MARKER}\n', owned=True)
+        with self.assertRaisesRegex(updater.UpdateError, 'another setup'):
+            updater.register(str(self.source), '0', '0', str(self.home / 'Notes'))
+        self.assertEqual(command.read_bytes(), binary_with_marker)
 
     def test_actual_installed_launchers_expose_help_and_reject_invalid_input(self):
         for name in ['update-all', 'groundwork-update']:

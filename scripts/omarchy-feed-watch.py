@@ -287,6 +287,20 @@ def pacman_owner(path, pacman='pacman'):
     return '' if 'No package owns' in result.stderr else None
 
 
+def pacman_installed(package, pacman='pacman'):
+    """True when pacman has package installed, False when absent, or None when unknown."""
+    if not shutil.which(pacman):
+        return None
+    try:
+        result = subprocess.run([pacman, '-Q', str(package)], capture_output=True, text=True,
+                                timeout=PACMAN_SECONDS, env={**os.environ, 'LC_ALL': 'C'})
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if result.returncode == 0:
+        return True
+    return False if 'was not found' in result.stderr else None
+
+
 def probe_install(probe, pacman='pacman'):
     """What the table's probe sees here.
 
@@ -296,7 +310,9 @@ def probe_install(probe, pacman='pacman'):
     a command that package does not own, and never offers on a guess. A probe
     with both a Flatpak and a command/owner (Bitwarden) is aligned when that
     package owns the command, and otherwise present only when the Flatpak is
-    installed.
+    installed. A probe with a package (shellcheck-bin) and command/owner is
+    aligned when owner owns the command, and otherwise present only when that
+    package is installed.
     """
     found = {'present': None, 'aligned': False, 'path': None}
     if not probe:
@@ -315,6 +331,25 @@ def probe_install(probe, pacman='pacman'):
             if owner:
                 found['owner'] = owner
         found['present'] = (Path.home() / '.local/share/flatpak/app' / probe['flatpak']).is_dir()
+        return found
+    if 'package' in probe:
+        if 'command' in probe and probe.get('owner'):
+            path = shutil.which(probe['command'])
+            found['path'] = path
+            if path:
+                owner = pacman_owner(path, pacman)
+                if owner == probe['owner']:
+                    found.update(present=False, aligned=True)
+                    return found
+                if owner is None:
+                    found['present'] = False
+                    return found
+                if owner:
+                    found['owner'] = owner
+                    if owner == probe['package']:
+                        found['present'] = True
+                        return found
+        found['present'] = bool(pacman_installed(probe['package'], pacman))
         return found
     if 'flatpak' in probe:
         found['present'] = (Path.home() / '.local/share/flatpak/app' / probe['flatpak']).is_dir()
