@@ -1,0 +1,4 @@
+interface:
+  display_name: "Product UX"
+  short_description: "UI copy, a11y, i18n, security, privacy, forms"
+  default_prompt: "Use $product-ux for UI copy, interaction stability, a11y, security, or privacy."

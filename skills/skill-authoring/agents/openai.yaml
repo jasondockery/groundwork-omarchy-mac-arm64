@@ -1,0 +1,4 @@
+interface:
+  display_name: "Skill authoring"
+  short_description: "Create or revise reusable skills and adapters"
+  default_prompt: "Use $skill-authoring to add or consolidate a skill and its discovery pointers."
