@@ -13,13 +13,13 @@ import unittest
 
 REPO = Path(__file__).resolve().parents[1]
 # Linux CI provides these as GNU tools under /usr/bin. A macOS proof uses
-# Homebrew coreutils when that path is absent, because the installer passes
-# GNU flags such as cp --backup.
+# Homebrew coreutils ahead of BSD /usr/bin because the installer passes GNU
+# flags such as cp --backup, install -T, and stat -c.
 GNU_BIN = '/opt/homebrew/opt/coreutils/libexec/gnubin'
 
 
 def host_tool(name):
-    for directory in ('/usr/bin', GNU_BIN, '/bin'):
+    for directory in (GNU_BIN, '/usr/bin', '/bin'):
         candidate = os.path.join(directory, name)
         if os.path.exists(candidate):
             return candidate
@@ -217,7 +217,7 @@ elif name == 'sudo':
     for prefix in ('/etc/keyd', '/usr/share/chromium', '/etc/brave'):
         args = [str(root / prefix.lstrip('/')) + arg[len(prefix):] if arg == prefix or arg.startswith(prefix + '/') else arg for arg in args]
     host_binary = None
-    for directory in ('/usr/bin', '/opt/homebrew/opt/coreutils/libexec/gnubin', '/bin'):
+    for directory in ('/opt/homebrew/opt/coreutils/libexec/gnubin', '/usr/bin', '/bin'):
         candidate = directory + '/' + args[0]
         if os.path.exists(candidate):
             host_binary = candidate
@@ -234,7 +234,7 @@ elif name == 'stat':
             print(recorded)
             sys.exit(0)
     host_binary = None
-    for directory in ('/usr/bin', '/opt/homebrew/opt/coreutils/libexec/gnubin', '/bin'):
+    for directory in ('/opt/homebrew/opt/coreutils/libexec/gnubin', '/usr/bin', '/bin'):
         candidate = directory + '/stat'
         if os.path.exists(candidate):
             host_binary = candidate
@@ -871,10 +871,11 @@ class InstallKeydTests(unittest.TestCase):
         plugin_list = self.root / 'plugins.json'
         plugin_list.write_text('{"schemaVersion": 1, "plugins": [], "retired": []}\n')
         self.config = self.root / 'etc/keyd/default.conf'
+        self.journal_limit_file = self.root / 'etc/systemd/journald.conf.d/50-groundwork-size.conf'
         # Already capped unless a test removes it, so this step never adds a sudo
         # call to a test about something else.
-        self.journal_limit().parent.mkdir(parents=True)
-        shutil.copy(REPO / 'journald/50-groundwork-size.conf', self.journal_limit())
+        self.journal_limit_file.parent.mkdir(parents=True)
+        shutil.copy(REPO / 'journald/50-groundwork-size.conf', self.journal_limit_file)
         self.env = dict(os.environ, INSTALL_FIXTURE=str(self.root), GROUNDWORK_TEST_ROOT=str(self.root),
                         GROUNDWORK_TESTING='1',
                         HYPRLAND_INSTANCE_SIGNATURE='',
@@ -1772,7 +1773,7 @@ raise SystemExit(os.WEXITSTATUS(status))
     # /tmp on disk and scratch roots (decision 0022, issue #138).
 
     def journal_limit(self):
-        return self.root / 'etc/systemd/journald.conf.d/50-groundwork-size.conf'
+        return self.journal_limit_file
 
     def apply_journal_limit_step(self):
         """Only this step of apply-layer.sh, so its sudo calls are the only ones logged."""
