@@ -298,8 +298,13 @@ class HostToolsTests(unittest.TestCase):
                 self.assertIn(expected_reason, result.stderr)
                 if expect_fix:
                     self.assertIn('omarchy pkg aur add shellcheck-bin', result.stderr)
+                    self.assertNotIn('or run groundwork-doctor.', result.stderr)
                 else:
                     self.assertNotIn('omarchy pkg aur add shellcheck-bin', result.stderr)
+                    self.assertIn(
+                        'The host-tools report at the end of this update names the fix; or run groundwork-doctor.',
+                        result.stderr,
+                    )
 
     def agy_version(self, text, status=0):
         self.stub('agy', '#!/bin/sh\n'

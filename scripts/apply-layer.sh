@@ -1300,14 +1300,22 @@ install_shellcheck() {
   command -v shellcheck >/dev/null && return 0
   if ! sudo -n true 2>/dev/null; then
     echo "shellcheck is missing. It was not installed because administrator permission was not already granted for this run." >&2
-    doctor_report_follows || echo "Install it with: omarchy pkg aur add shellcheck-bin" >&2
+    if doctor_report_follows; then
+      echo "The host-tools report at the end of this update names the fix; or run groundwork-doctor." >&2
+    else
+      echo "Install it with: omarchy pkg aur add shellcheck-bin" >&2
+    fi
     return 0
   fi
   if omarchy pkg aur add shellcheck-bin && command -v shellcheck >/dev/null && shellcheck --version >/dev/null; then
     return 0
   fi
   echo "shellcheck could not be installed from the AUR (shellcheck-bin). Setup continues without it." >&2
-  doctor_report_follows || echo "Install it later with: omarchy pkg aur add shellcheck-bin" >&2
+  if doctor_report_follows; then
+    echo "The host-tools report at the end of this update names the fix; or run groundwork-doctor." >&2
+  else
+    echo "Install it later with: omarchy pkg aur add shellcheck-bin" >&2
+  fi
 }
 install_shellcheck
 
