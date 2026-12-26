@@ -13,13 +13,13 @@ import unittest
 
 REPO = Path(__file__).resolve().parents[1]
 # Linux CI provides these as GNU tools under /usr/bin. A macOS proof uses
-# Homebrew coreutils when that path is absent, because the installer passes
-# GNU flags such as cp --backup.
+# Homebrew coreutils ahead of BSD /usr/bin because the installer passes GNU
+# flags such as cp --backup, install -T, and stat -c.
 GNU_BIN = '/opt/homebrew/opt/coreutils/libexec/gnubin'
 
 
 def host_tool(name):
-    for directory in ('/usr/bin', GNU_BIN, '/bin'):
+    for directory in (GNU_BIN, '/usr/bin', '/bin'):
         candidate = os.path.join(directory, name)
         if os.path.exists(candidate):
             return candidate
@@ -153,6 +153,8 @@ elif name == 'sudo':
         sys.exit(int(os.environ.get('FIXTURE_SUDO_V_STATUS', '0')))
     if args[0] == 'keyd':
         sys.exit(int(os.environ.get('FIXTURE_RELOAD_STATUS', '0')))
+    if args == ['systemctl', 'try-restart', 'systemd-journald']:
+        sys.exit(int(os.environ.get('FIXTURE_JOURNALD_RESTART_STATUS', '0')))
     if args == ['systemctl', 'mask', 'tmp.mount']:
         if os.environ.get('FIXTURE_MASK_STATUS', '0') != '0':
             print('Failed to mask unit: File /etc/systemd/system/tmp.mount already exists.', file=sys.stderr)
@@ -215,7 +217,7 @@ elif name == 'sudo':
     for prefix in ('/etc/keyd', '/usr/share/chromium', '/etc/brave'):
         args = [str(root / prefix.lstrip('/')) + arg[len(prefix):] if arg == prefix or arg.startswith(prefix + '/') else arg for arg in args]
     host_binary = None
-    for directory in ('/usr/bin', '/opt/homebrew/opt/coreutils/libexec/gnubin', '/bin'):
+    for directory in ('/opt/homebrew/opt/coreutils/libexec/gnubin', '/usr/bin', '/bin'):
         candidate = directory + '/' + args[0]
         if os.path.exists(candidate):
             host_binary = candidate
@@ -232,7 +234,7 @@ elif name == 'stat':
             print(recorded)
             sys.exit(0)
     host_binary = None
-    for directory in ('/usr/bin', '/opt/homebrew/opt/coreutils/libexec/gnubin', '/bin'):
+    for directory in ('/opt/homebrew/opt/coreutils/libexec/gnubin', '/usr/bin', '/bin'):
         candidate = directory + '/stat'
         if os.path.exists(candidate):
             host_binary = candidate
@@ -869,6 +871,11 @@ class InstallKeydTests(unittest.TestCase):
         plugin_list = self.root / 'plugins.json'
         plugin_list.write_text('{"schemaVersion": 1, "plugins": [], "retired": []}\n')
         self.config = self.root / 'etc/keyd/default.conf'
+        self.journal_limit_file = self.root / 'etc/systemd/journald.conf.d/50-groundwork-size.conf'
+        # Already capped unless a test removes it, so this step never adds a sudo
+        # call to a test about something else.
+        self.journal_limit_file.parent.mkdir(parents=True)
+        shutil.copy(REPO / 'journald/50-groundwork-size.conf', self.journal_limit_file)
         self.env = dict(os.environ, INSTALL_FIXTURE=str(self.root), GROUNDWORK_TEST_ROOT=str(self.root),
                         GROUNDWORK_TESTING='1',
                         HYPRLAND_INSTANCE_SIGNATURE='',
@@ -1764,6 +1771,51 @@ raise SystemExit(os.WEXITSTATUS(status))
         self.assertFalse(any(call[:3] == ['omarchy', 'pkg', 'aur'] for call in calls))
 
     # /tmp on disk and scratch roots (decision 0022, issue #138).
+
+    def journal_limit(self):
+        return self.journal_limit_file
+
+    def apply_journal_limit_step(self):
+        """Only this step of apply-layer.sh, so its sudo calls are the only ones logged."""
+        script = (REPO / 'scripts/apply-layer.sh').read_text()
+        start = script.index('journald_source=$root/journald')
+        body = script[start:script.index('apply_journald_limit\n', script.index('Capped the journal'))]
+        harness = f'root={REPO}\ntest_root={self.root}\n{body}apply_journald_limit\n'
+        return subprocess.run(['bash', '-c', harness], env=self.env, capture_output=True, text=True, timeout=30)
+
+    def test_setup_step_writes_the_journal_limit_once_and_restarts_journald_once(self):
+        self.journal_limit().unlink()
+        result = self.apply_journal_limit_step()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.journal_limit().read_text(), (REPO / 'journald/50-groundwork-size.conf').read_text())
+        self.assertIn(['sudo', 'systemctl', 'try-restart', 'systemd-journald'], self.calls())
+        self.assertIn('Capped the journal at 1 GiB', result.stdout)
+        (self.root / 'calls.jsonl').unlink()
+        result = self.apply_journal_limit_step()
+        self.assertEqual(self.calls(), [])
+        self.assertEqual(result.stdout, '')
+
+    def test_the_journal_limit_never_asks_for_a_password_and_never_fails_setup(self):
+        self.journal_limit().unlink()
+        self.env['FIXTURE_SUDO_CACHED'] = '0'
+        result = self.apply_journal_limit_step()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('administrator permission was not already granted', result.stderr)
+        self.assertIn('sudo systemctl try-restart systemd-journald', result.stderr)
+        self.assertFalse(self.journal_limit().exists())
+        self.assertEqual(self.calls(), [['sudo', '-n', 'true']])
+
+    def test_a_failed_journald_restart_is_reported_and_setup_continues(self):
+        self.journal_limit().unlink()
+        self.env['FIXTURE_JOURNALD_RESTART_STATUS'] = '1'
+        result = self.apply_journal_limit_step()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('It applies at the next boot', result.stderr)
+
+    def test_setup_applies_the_journal_limit(self):
+        self.journal_limit().unlink()
+        self.run_install()
+        self.assertTrue(self.journal_limit().is_file())
 
     def mask_calls(self):
         return [call for call in self.calls() if 'tmp.mount' in call]

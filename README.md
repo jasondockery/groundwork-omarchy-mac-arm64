@@ -141,6 +141,16 @@ only in an interactive terminal, without `--yes`, so you can read the diff.
 If that diff touches `bridge/`, it reminds you to re-run `blip-setup` and does
 not run the wizard. `groundwork-update` does not update the plugin.
 
+Next, `update-all` runs regular disk cleanup, after the update has finished and recorded its result, so it cannot change that result ([decision 0019](docs/decisions/0019-disk-cleanup.md)). The shared rules are in [groundwork-core](https://github.com/jasondockery/groundwork-core/blob/main/docs/disk-cleanup.md).
+
+- Automatic, because each tool can rebuild what goes: the yay cache, copies of removed packages with `sudo -n paccache -ruk1` while administrator permission is already active, an npm cache over 3 GiB, and Docker build cache unused for over a week.
+- Ask first, showing sizes and defaulting to no: unused Docker images, and the Trash. Without a terminal, it prints the size and how to clear it yourself.
+- Report: free space with a warning under 15%, and the 10 biggest folders under `~` and `~/code`.
+- Never touched: `~/.t3`, `~/.aws`, `~/.ssh`, `~/.config/gh`, Docker volumes, any pnpm store (only `pnpm store prune`), and the contents of any repo checkout or its `.git`.
+- While test processes run, Docker and tool-cache steps stand down and say why. Docker is never started.
+
+`groundwork-disk-tidy --dry-run` shows what it would clear and changes nothing. `GROUNDWORK_SKIP_DISK_TIDY=1` skips the stage. Setup also caps the journal at 1 GiB with `journald/50-groundwork-size.conf`; `update-all` applies that only when administrator permission is already active, so it never asks for a password.
+
 Last, `update-all` runs four report-only checks from the checkout. They run after
 the update has finished and recorded its result, each with a short time limit
 (60, 30, 15, and 15 seconds). A check that fails or runs out of time prints one line
@@ -165,7 +175,7 @@ script without `--brief` for the full report. Set `GROUNDWORK_SKIP_REPORTS=1` to
 skip all four. `groundwork-update` and `update-all --check` do not run them.
 
 When an update changes the updater itself, the stages after apply (T3 Code, the
-Flatpaks, Blip, the receipt, and these reports) run the newly installed updater
+Flatpaks, Blip, the receipt, disk cleanup, and these reports) run the newly installed updater
 in the same run. It takes over once, holding the update lock, and is told the stages already
 done. If it cannot start, the run finishes with the previous updater and warns.
 An installed updater that cannot take over (one from before this hand-off) is
@@ -368,7 +378,8 @@ Omarchy keeps its own desktop, tmux file, shell, and Super keybindings. Practice
 | `keyd/default.conf` | Default Caps Lock behavior: tap = Escape, hold = Control, via keyd |
 | `packages.txt` | Optional aarch64 packages that are not part of the Omarchy install |
 | `git/config.local.example` | Placeholder for a name and email. Not applied |
-| `scripts/groundwork-disk-report.py` | Report-only sizes and cleanup commands for the yay cache, journal, and Flatpak installations. Omarchy already trims the pacman cache and ships Disktree ([decision 0019](docs/decisions/0019-disk-cleanup-report-only.md)). `--brief`, which `update-all` runs, only warns about low free space |
+| `scripts/groundwork-disk-tidy.sh` | Regular disk cleanup, which `update-all` runs after its receipt, with this layer's steps in `scripts/disk-tidy-steps.sh`. Installed as `groundwork-disk-tidy`; `--dry-run` changes nothing ([decision 0019](docs/decisions/0019-disk-cleanup.md)) |
+| `scripts/groundwork-disk-report.py` | Report-only sizes and cleanup commands for the yay cache, journal, and Flatpak installations. Omarchy already trims the pacman cache and ships Disktree ([decision 0019](docs/decisions/0019-disk-cleanup.md)). `--brief`, which `update-all` runs, only warns about low free space |
 | `scripts/omarchy-plugins.py` | Applies the shared Omarchy shell-plugin list through `omarchy plugin` |
 | `omarchy-plugins.exclude.json` | Plugin ids this layer skips, each with a reason |
 | `scripts/omarchy-feed-watch.py` | Reports apps this layer installs itself that Omarchy now provides, and offers the move (`report`, `--json`, `--brief`, `dismiss <app>`). Read-only and offline unless `--online` is passed. `update-all` runs `report --brief` |
