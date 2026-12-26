@@ -3,13 +3,13 @@
   "schemaVersion": 1,
   "source": {
     "repository": "jasondockery/compass",
-    "commit": "6ed7fc417759fe721ff6a132d14694ea6054f6b1",
-    "tree": "c1dd5c461324a078d36eaa03f348ee924af397df",
-    "fingerprintSha256": "2d95954599274c20041d28182d692b31b867641b8748579e0164508229b73e3e",
+    "commit": "55553f39b0de24cccd99decec886fbd149787214",
+    "tree": "4d02257280ccc2926b61843a19541debf03f293a",
+    "fingerprintSha256": "0cf5786cf96ab7f221c73e5d777bd469c5dc88b8d9d4dc54784e970cbb11efc0",
     "dirty": false
   },
-  "artifactSha256": "27d915c8aca1c5a61169f9893794fd455e18c65d06e53829124a393af2be6c5f",
-  "artifactBytes": 1000184,
+  "artifactSha256": "0d4f0d7fb2b0ba3444eec77cf21d2feb810e69d4ec8cf0e82a2ee63fa7b94918",
+  "artifactBytes": 1006024,
   "includedFiles": [
     {
       "path": ".agents/skills/acceptance-evidence/SKILL.md",
@@ -433,8 +433,8 @@
     },
     {
       "path": "COMPASS.md",
-      "sha256": "f1e1c768718a0b08a9118304b4aee486f95fb11b4ae5a44bf86a27f4d6e1c446",
-      "bytes": 56156
+      "sha256": "89f47d66e2aaf24cb917904bf03a422bbab936dd52f659e6dee79596e15a84ea",
+      "bytes": 57645
     },
     {
       "path": "TERMINOLOGY.md",
@@ -443,7 +443,7 @@
     },
     {
       "path": "agent-routing-surfaces.json",
-      "sha256": "c8a02e4251aae8a41f006161610921841baa419682cdd0a106239d3c219279eb",
+      "sha256": "389a3d9d5e022ca63b3792e11dbf823a4561f19d8ff3ec5248a8faeb354232cb",
       "bytes": 23003
     },
     {
@@ -503,7 +503,7 @@
     },
     {
       "path": "scripts/check-projection.mjs",
-      "sha256": "530e238f5c0b6fa671d5d343d7f741d6055cf112442ffbace5647ee8bc29a6b8",
+      "sha256": "8b92e78696332964340e8b934586a244b2783bf72ffbb67df4e568b21f980bcb",
       "bytes": 112490
     },
     {
@@ -533,8 +533,8 @@
     },
     {
       "path": "skills/agent-orchestration/SKILL.md",
-      "sha256": "6c38758522bbc60a65dded83b4601c4eb79196fe9d3fd90ebb698295a01912a6",
-      "bytes": 20996
+      "sha256": "db4f18f3a3d8084ee4b1b3f9154693d217da17c359db680e4e185e8f18390cf9",
+      "bytes": 21444
     },
     {
       "path": "skills/agent-orchestration/agents/openai.yaml",
@@ -573,8 +573,8 @@
     },
     {
       "path": "skills/ci-workflow-change/SKILL.md",
-      "sha256": "92da1042e65377e0a50f4b655b6ee58ba32b77c2a30210d9fcc6273c5eb4f5a5",
-      "bytes": 7883
+      "sha256": "ecc208fea744fb627933c4318411bef54ddaa3cdef759d3145240e311eb1f132",
+      "bytes": 8113
     },
     {
       "path": "skills/ci-workflow-change/agents/openai.yaml",
@@ -623,8 +623,8 @@
     },
     {
       "path": "skills/developer-tool-change/SKILL.md",
-      "sha256": "ec297f228885038b88cf4877afce6d9d5d51267c0d0a4c1dad471448766ced4e",
-      "bytes": 3147
+      "sha256": "c84cd91f710a3e493e511b0bbd62738f3d6bec26917eefd92c46468d3e801f34",
+      "bytes": 3302
     },
     {
       "path": "skills/developer-tool-change/agents/openai.yaml",
@@ -693,8 +693,8 @@
     },
     {
       "path": "skills/independent-code-review/SKILL.md",
-      "sha256": "db11964fe5274dc2171531372e1bdb3bd6b299ba20156d2cb8ad3c1e46e8241c",
-      "bytes": 18130
+      "sha256": "e6bb5317f10f0c66fc512a0a867bfe6ad06e535d1cf4aaba12e737134c18cf28",
+      "bytes": 18378
     },
     {
       "path": "skills/independent-code-review/agents/openai.yaml",
@@ -763,8 +763,8 @@
     },
     {
       "path": "skills/repeatable-agent-execution/SKILL.md",
-      "sha256": "29276bec2648b3f4fab6e9f74d4899cb691f5cae8c9a9b83f06e3c74f2dc18b2",
-      "bytes": 10492
+      "sha256": "bb7a8d228c8a691bb0849b50b502ae4891c22fced519dd5318908db5d3473d06",
+      "bytes": 11257
     },
     {
       "path": "skills/repeatable-agent-execution/agents/openai.yaml",
@@ -863,8 +863,8 @@
     },
     {
       "path": "skills/testing-strategy/SKILL.md",
-      "sha256": "f3de305542dbabea3834a9f50cc9122b0146b368e114065282d7b10ac231cdaa",
-      "bytes": 7044
+      "sha256": "bba436b7ab35846cbb389d5a8d8371d2041baa91801ede054fc58ef40e7c40f0",
+      "bytes": 8090
     },
     {
       "path": "skills/testing-strategy/agents/openai.yaml",
@@ -934,7 +934,7 @@
   ],
   "validation": {
     "result": "passed",
-    "receiptSha256": "56b777e9b3a67c4dc344401502353d3e62ec967b765eab3f76f63cec12bcf114",
+    "receiptSha256": "5c289e28925f0d518b9f89de2b6371a8a14b0c062088f23c8c378f55204daee2",
     "command": "scripts/validate-compass"
   }
 }

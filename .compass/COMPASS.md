@@ -318,8 +318,11 @@ CI and local proof should fail fast, run independent work concurrently, avoid
 duplicate proof, reuse trustworthy deterministic computation, use dependency or
 affected awareness, cancel obsolete work, and cache only while correctness
 remains explicit. Measure suite, job, build, and deploy duration. Do not solve
-an economics failure by merely raising a budget. CI minutes and developer
-waiting time are finite engineering resources.
+an economics failure by merely raising a budget. Each repository declares a
+wall-clock budget for its blocking change-proposal tier in its own
+`AGENTS.md`; over budget, shard by measured duration, then select affected
+tests, then slim the suite, and an outer job timeout only guards against
+hangs. CI minutes and developer waiting time are finite engineering resources.
 
 Quality moves left until the cheapest reliable boundary owns it. What cannot be
 automated remains an explicit human acceptance boundary, not an omitted
@@ -950,6 +953,30 @@ primitives: palette, typography, spacing, radius, elevation, component
 recipes, branded presets, and shell composition stay product-owned. The
 consuming repository's instructions, components, commands, and budgets take
 precedence over a stack skill's defaults.
+
+## Lean agent guidance and versioned truth
+
+Keep root `AGENTS.md` lean and static—typically at most 150–200 lines—so
+frontier models and prompt caches stay effective. Keep tool-, client-, and
+model-specific setup out of root `AGENTS.md` and in a separate consumer-owned
+developer guide.
+
+Extended or persistent execution modes are strictly opt-in per bounded,
+verifiable task and are never enabled globally by default. Agents may offer to
+check or configure local developer setup when a developer wants it, and never
+modify local developer configuration silently.
+
+Prefer deterministic linters, schema checks, and tests over prose rules
+whenever a requirement can be enforced mechanically. Keep local Git hooks fast
+against consumer-owned time budgets (for example, under 2 seconds for commit
+hooks and under 5 seconds for push hooks); heavier checks belong in explicit
+proof commands or hosted CI tiers. Periodically run a Keep-or-Cut review to
+prune stale rules, hooks, and scripts that no longer earn their maintenance or
+context cost.
+
+Keep repository truth in versioned Git documents (`AGENTS.md`, architecture
+decision records, and issues) rather than per-developer auto-memory plugins
+that drift across developers and models.
 
 ## Skill authority and discovery
 

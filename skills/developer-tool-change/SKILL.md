@@ -24,7 +24,9 @@ procedures without copying them here.
    trigger that invalidates the review. Do not presume a default is suitable.
 3. Configure each supported platform through its owning authority. Merge or
    migrate user-owned configuration, or report a conflict; never silently
-   overwrite it. Validate every parent component of a user-owned target.
+   overwrite it. Validate every parent component of a user-owned target. An
+   agent may offer to check or configure local developer setup when a developer
+   wants it, and never modifies local developer configuration silently.
 4. Keep discovery purpose-aware. Browsers, managers, pickers, and search expose
    relevant project state through an obvious escape hatch while ordinary search
    respects ignore rules. Broad discovery must never silently broaden a
