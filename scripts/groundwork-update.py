@@ -2110,7 +2110,9 @@ def t3_install_checked(page, source, completed, warnings, exclude):
             key, _, value = line.partition(':')
             if key in ('version', 'path', 'sha512') and key not in fields:
                 fields[key] = value.strip().strip('\'"')
-        if fields.get('version') != version or t3_appimage_version(fields.get('path')) != version or not fields.get('sha512'):
+        path = fields.get('path')
+        valid_path = t3_appimage_version(path) == version or t3_is_nightly_appimage(path)
+        if fields.get('version') != version or not valid_path or not fields.get('sha512'):
             raise UpdateError(f'The {T3_FEED} of T3 Code {version} is not in the expected format.')
         print(f'Downloading T3 Code {version} to check it…', flush=True)
         with tempfile.TemporaryDirectory(prefix='groundwork-t3-download-', dir=t3_work_dir()) as directory:

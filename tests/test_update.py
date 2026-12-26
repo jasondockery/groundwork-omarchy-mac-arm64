@@ -2218,6 +2218,58 @@ class T3GateTests(unittest.TestCase):
         self.assertEqual(len(warnings), 1)
         self.assertIn('No T3 Code nightly that passes on 16 KiB pages was found', warnings[0])
 
+    def test_fallback_accepts_unversioned_nightly_feed_path(self):
+        older = '0.1.5-nightly.20261029.3873'
+        data = fake_appimage(older)
+        self.releases = {older: data}
+        self.install(fake_appimage(CANDIDATE, smoke='crash'))
+        name = 'T3-Code-Nightly-arm64.AppImage'
+        base = f'{updater.T3_DOWNLOADS}/v{older}/'
+        real = self.fake_fetch
+
+        def nightly_feed(url, deadline=60, out=None):
+            self.fetched.append(url)
+            if url == base + updater.T3_FEED:
+                return (f'version: {older}\npath: {name}\nsha512: {appimage_sha512(data)}\n').encode()
+            if url == base + name:
+                if out is None:
+                    return data
+                out.write(data)
+                return b''
+            return real(url, deadline, out)
+
+        with patch.object(updater, 'fetch', side_effect=nightly_feed):
+            completed, warnings, _ = self.gate()
+        self.assertEqual(warnings, [])
+        self.assertEqual(completed, [f'T3 Code replaced with checked {older}'])
+        self.assertEqual(self.app.read_bytes(), data)
+        self.assertEqual(self.last_good()['version'], older)
+        self.assertIn(base + name, self.fetched)
+
+    def test_fallback_rejects_unrelated_feed_paths(self):
+        older = '0.1.5-nightly.20261029.3873'
+        data = fake_appimage(older)
+        bad = fake_appimage(CANDIDATE, smoke='crash')
+        self.releases = {older: data}
+        base = f'{updater.T3_DOWNLOADS}/v{older}/'
+        real = self.fake_fetch
+        for path in ('T3-Code-Nightly-x86_64.AppImage', '../../evil.AppImage',
+                     'T3-Code-Other-arm64.AppImage', 'T3-Code-0.1.1-arm64.AppImage'):
+            with self.subTest(path=path):
+                self.install(bad)
+
+                def bad_feed(url, deadline=60, out=None, path=path):
+                    if url == base + updater.T3_FEED:
+                        return (f'version: {older}\npath: {path}\nsha512: {appimage_sha512(data)}\n').encode()
+                    return real(url, deadline, out)
+
+                with patch.object(updater, 'fetch', side_effect=bad_feed):
+                    completed, warnings, _ = self.gate()
+                self.assertEqual(completed, [])
+                self.assertEqual(len(warnings), 1)
+                self.assertIn('is not in the expected format', warnings[0])
+                self.assertEqual(self.app.read_bytes(), bad)
+
     def test_installed_smoke_timeout_or_wrong_version_is_a_warning_and_not_remembered(self):
         for behavior, text in ((dict(smoke='hang'), 'deadline'),
                                (dict(smoke='wrong'), 'printed 0.0.0-nightly.wrong'),
