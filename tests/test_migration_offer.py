@@ -128,6 +128,7 @@ class MigrationOfferTests(unittest.TestCase):
         self.assertNotIn(FLATPAK_UNINSTALL, calls)
         self.assertNotIn(NATIVE_ADD, calls)
         self.assertTrue((self.root / 'bitwarden-flatpak').exists())
+        self.assertFalse((self.bin / 'bitwarden-desktop').exists())
         self.assertFalse((self.bin / 'bitwarden').exists())
 
     def assert_migrated(self, data):
@@ -138,7 +139,7 @@ class MigrationOfferTests(unittest.TestCase):
         self.assertLess(calls.index(NATIVE_ADD), calls.index(FLATPAK_UNINSTALL))
         self.assertFalse(any(call[0] == 'flatpak' and '--delete-data' in call for call in calls))
         self.assertFalse((self.root / 'bitwarden-flatpak').exists())
-        self.assertTrue((self.bin / 'bitwarden').exists())
+        self.assertTrue((self.bin / 'bitwarden-desktop').exists())
         self.assertIn(['pacman', '-Qlq', 'bitwarden'], calls)
         self.assertLess(calls.index(['pacman', '-Qlq', 'bitwarden']), calls.index(FLATPAK_UNINSTALL))
         self.assertEqual(data.read_text(), '{"fixture": "local Flatpak data"}\n')
@@ -234,7 +235,7 @@ class MigrationOfferTests(unittest.TestCase):
         self.assertNotIn(FLATPAK_INSTALL, calls)
         self.assertIn('is not aligned for', result.stderr)
         self.assertIn('Bitwarden desktop was not installed', result.stderr)
-        self.assertFalse((self.bin / 'bitwarden').exists())
+        self.assertFalse((self.bin / 'bitwarden-desktop').exists())
         self.assertFalse((self.root / 'bitwarden-flatpak').exists())
 
     def test_no_native_package_keeps_the_flatpak_and_offers_nothing(self):
@@ -250,7 +251,7 @@ class MigrationOfferTests(unittest.TestCase):
 
     def test_existing_native_bitwarden_is_reused_without_an_offer(self):
         self.feed_has_native_bitwarden()
-        (self.bin / 'bitwarden').symlink_to(self.bin / 'stub')
+        (self.bin / 'bitwarden-desktop').symlink_to(self.bin / 'stub')
         result = self.run_install()
         self.assertNotIn(NATIVE_ADD, self.calls())
         self.assertNotIn(FLATPAK_INSTALL, self.calls())
@@ -425,16 +426,22 @@ class MigrationOfferTests(unittest.TestCase):
     def test_user_wrapper_is_not_the_package(self):
         self.feed_has_native_bitwarden()
         self.seed_bitwarden_flatpak()
-        wrapper = self.root / 'home/.local/bin/bitwarden'
-        wrapper.parent.mkdir(parents=True)
-        wrapper.write_text('#!/bin/sh\nexec flatpak run com.bitwarden.desktop "$@"\n')
-        wrapper.chmod(0o755)
-        result = self.run_install('--migrate-to-omarchy-installers', success=False)
-        self.assertIn(f'{wrapper} is not from Omarchy\'s bitwarden package', result.stderr)
-        self.assertNotIn(FLATPAK_UNINSTALL, self.calls())
-        self.assertNotIn(NATIVE_ADD, self.calls())
-        self.assertTrue((self.root / 'bitwarden-flatpak').exists())
-        self.assertTrue(wrapper.exists())
+        for name in ('bitwarden-desktop', 'bitwarden'):
+            with self.subTest(command=name):
+                self.reset_calls()
+                wrapper = self.root / 'home/.local/bin' / name
+                wrapper.parent.mkdir(parents=True, exist_ok=True)
+                wrapper.write_text('#!/bin/sh\nexec flatpak run com.bitwarden.desktop "$@"\n')
+                wrapper.chmod(0o755)
+                try:
+                    result = self.run_install('--migrate-to-omarchy-installers', success=False)
+                    self.assertIn(f'{wrapper} is not from Omarchy\'s bitwarden package', result.stderr)
+                    self.assertNotIn(FLATPAK_UNINSTALL, self.calls())
+                    self.assertNotIn(NATIVE_ADD, self.calls())
+                    self.assertTrue((self.root / 'bitwarden-flatpak').exists())
+                    self.assertTrue(wrapper.exists())
+                finally:
+                    wrapper.unlink()
 
     def test_misaligned_package_keeps_the_flatpak_and_drops_only_what_it_added(self):
         self.feed_has_native_bitwarden(align='0x800')
@@ -478,7 +485,7 @@ class MigrationOfferTests(unittest.TestCase):
         self.assertIn(NATIVE_ADD, self.calls())
         self.assertNotIn(FLATPAK_INSTALL, self.calls())
         self.assertNotIn('(migration bitwarden-flatpak)', result.stdout)
-        self.assertTrue((self.bin / 'bitwarden').exists())
+        self.assertTrue((self.bin / 'bitwarden-desktop').exists())
 
     def test_rejected_preinstalled_package_stops_the_offer(self):
         self.feed_has_native_bitwarden(align='0x800')
@@ -535,7 +542,7 @@ class MigrationOfferTests(unittest.TestCase):
 
     def test_flag_with_nothing_to_migrate_leaves_cursor_alone(self):
         self.feed_has_native_bitwarden()
-        (self.bin / 'bitwarden').symlink_to(self.bin / 'stub')
+        (self.bin / 'bitwarden-desktop').symlink_to(self.bin / 'stub')
         result = self.run_install('--migrate-to-omarchy-installers')
         self.assertIn('Nothing was migrated.', result.stdout)
         calls = self.calls()
@@ -595,7 +602,7 @@ class MigrationOfferTests(unittest.TestCase):
         self.assertNotIn(NATIVE_ADD, self.calls())
         # The package was removed outside setup.
         subprocess.run([str(self.bin / 'omarchy'), 'pkg', 'drop', 'bitwarden'], env=self.env, check=True, timeout=10)
-        self.assertFalse((self.bin / 'bitwarden').exists())
+        self.assertFalse((self.bin / 'bitwarden-desktop').exists())
         self.reset_calls()
         self.env['FIXTURE_SUDO_CACHED'] = '1'
         result = self.run_update()
@@ -664,8 +671,8 @@ class UpdateAllBitwardenSummaryTests(unittest.TestCase):
     commit = update_base.UpdateTests.commit
     run_command = update_base.UpdateTests.run_command
 
-    def update_all(self, owner):
-        """update-all without a Bitwarden Flatpak. owner: who pacman says owns bitwarden, or None.
+    def update_all(self, owner, command='bitwarden-desktop'):
+        """update-all without a Bitwarden Flatpak. owner: who pacman says owns the command, or None.
 
         The feed has no bitwarden package: pacman -Si fails with "was not found"
         and without "does not exist". A generic pacman failure is not absence.
@@ -677,7 +684,7 @@ class UpdateAllBitwardenSummaryTests(unittest.TestCase):
             if args[:3] == ['flatpak', '--user', 'list']:
                 self.machine_calls.append(args)
                 return 'io.freetubeapp.FreeTube'
-            if args == ['pacman', '-Qoq', '/fixture/bitwarden']:
+            if args == ['pacman', '-Qoq', '/fixture/' + command]:
                 self.machine_calls.append(args)
                 if owner is None:
                     raise updater.UpdateError('pacman failed (exit 1).')
@@ -687,7 +694,7 @@ class UpdateAllBitwardenSummaryTests(unittest.TestCase):
                 raise updater.UpdateError("pacman failed (exit 1).\nerror: package 'bitwarden' was not found")
             return previous(args, **kwargs)
 
-        which = lambda name: '/fixture/' + name
+        which = lambda name: None if name in ('bitwarden-desktop', 'bitwarden') and name != command else '/fixture/' + name
         with patch.object(updater, 'run', side_effect=without_bitwarden_flatpak), \
                 patch.object(updater.shutil, 'which', side_effect=which), redirect_stdout(io.StringIO()):
             updater.update('all')
@@ -697,7 +704,7 @@ class UpdateAllBitwardenSummaryTests(unittest.TestCase):
 
     def test_native_bitwarden_is_not_reported_as_a_skipped_flatpak(self):
         self.assertNotIn('Bitwarden user Flatpak not installed; skipped', self.update_all(owner='bitwarden'))
-        self.assertIn(['pacman', '-Qoq', '/fixture/bitwarden'], self.machine_calls)
+        self.assertIn(['pacman', '-Qoq', '/fixture/bitwarden-desktop'], self.machine_calls)
 
     def test_a_command_the_package_does_not_own_is_still_reported(self):
         for owner in (None, 'bitwarden-launcher'):
@@ -771,12 +778,12 @@ class UpdateAllBitwardenSummaryTests(unittest.TestCase):
         previous = self.run_command
 
         def owned(args, **kwargs):
-            if args[:2] == ['pacman', '-Qoq']:
+            if args == ['pacman', '-Qoq', '/fixture/bitwarden-desktop']:
                 self.machine_calls.append(args)
                 return 'bitwarden'
             return previous(args, **kwargs)
 
-        which = lambda name: '/fixture/' + name
+        which = lambda name: None if name == 'bitwarden' else '/fixture/' + name
         with patch.object(updater, 'run', side_effect=owned), \
                 patch.object(updater.shutil, 'which', side_effect=which), redirect_stdout(io.StringIO()):
             updater.update('all')

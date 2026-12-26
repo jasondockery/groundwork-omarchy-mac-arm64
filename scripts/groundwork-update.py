@@ -1460,14 +1460,17 @@ def bitwarden_version():
     return bitwarden_feed_version()
 
 
+BITWARDEN_COMMANDS = ('bitwarden-desktop', 'bitwarden')
+
+
 def bitwarden_flatpak_maintained():
     """True only while the user Flatpak is the fallback for a proven absence.
 
-    A `bitwarden` command the package owns, a feed that has the package, or a
-    query that did not prove the package absent means update-all leaves that
-    Flatpak alone. The move stays an offer. Absence is `pacman -Si`'s
-    "was not found" result, not every failed query and not an English
-    `Version` line.
+    A `bitwarden-desktop` (or `bitwarden`) command the package owns, a feed
+    that has the package, or a query that did not prove the package absent
+    means update-all leaves that Flatpak alone. The move stays an offer.
+    Absence is `pacman -Si`'s "was not found" result, not every failed query
+    and not an English `Version` line.
     """
     if bitwarden_package_command():
         return False
@@ -1475,14 +1478,17 @@ def bitwarden_flatpak_maintained():
 
 
 def bitwarden_package_command():
-    """True only when Omarchy's bitwarden package owns the bitwarden on PATH."""
-    executable = shutil.which('bitwarden')
-    if not executable:
-        return False
-    try:
-        return run(['pacman', '-Qoq', executable], deadline=30) == 'bitwarden'
-    except (UpdateError, OSError):
-        return False
+    """True only when Omarchy's bitwarden package owns its desktop command on PATH."""
+    for name in BITWARDEN_COMMANDS:
+        executable = shutil.which(name)
+        if not executable:
+            continue
+        try:
+            if run(['pacman', '-Qoq', executable], deadline=30) == 'bitwarden':
+                return True
+        except (UpdateError, OSError):
+            continue
+    return False
 
 
 def rejected_brave_path():
