@@ -4,13 +4,19 @@ The [shared Tailscale guide in groundwork-core](https://github.com/jasondockery/
 
 ## Install and sign in
 
-`./install.sh` installs Tailscale from the Arch package feed and enables `tailscaled`. Complete interactive sign-in on the Omarchy machine:
+`./install.sh` finishes Tailscale the way Omarchy does. It asks `omarchy-runs-tailscale` (falling back to `omarchy-installed-service-tailscale` on older Omarchy releases) whether the service is already there. When that check says the service is missing, setup adds the package with `omarchy-pkg-add tailscale` and enables `tailscaled`. Sign-in stays a command you run yourself, so setup can finish when nobody is at the keyboard.
+
+When this machine still needs a tailnet login, setup prints this command and exits successfully:
 
 ```bash
-sudo tailscale up --timeout=5m
+sudo tailscale up --accept-routes --timeout=5m
 ```
 
 Open the URL it prints and approve the device in your tailnet if required. If it times out waiting for approval, finish approval and retry. On an already configured device, preserve its current options if `tailscale up` asks for them; do not add `--reset` to silence that message.
+
+After that login, run `groundwork-update`. Setup then sets your user as the Tailscale operator, enables Taildrop so received files land in `~/Downloads`, enables the `omarchy.tailscale` bar plugin, and installs the Tailscale Admin Console app. A machine that is already signed in gets those four steps during setup. A later run leaves them alone when they are already in place.
+
+`--without-tailscale` saves `"tailscale": false` in `~/.config/groundwork/omarchy.json` and leaves an existing Tailscale install alone. `--with-tailscale` is the default and removes that saved opt-out. See [decision 0025](decisions/0025-tailscale-omarchy-setup.md).
 
 Review the shared guide's owner-scoped network grant and SSH check-mode policy before enabling inbound Tailscale SSH:
 
@@ -19,7 +25,7 @@ sudo tailscale set --ssh
 tailscale status
 ```
 
-`set` changes only the named preference. Tailscale SSH handles port 22 on the Tailscale interface; a public OpenSSH daemon, router forwarding, exit node, and Funnel are unnecessary. Existing ordinary SSH on other interfaces is independent. No tailnet policy, account identifiers, reusable auth keys, or SSH keys are stored here.
+`set` changes only the named preference. Tailscale SSH handles port 22 on the Tailscale interface; a public OpenSSH daemon, router forwarding, exit node, and Funnel are unnecessary. Existing ordinary SSH on other interfaces is independent. No tailnet policy, account identifiers, reusable auth keys, or SSH keys are stored here. Upstream Omarchy edge also ships `omarchy-tailscale-bridge` (`/usr/share/omarchy/bin/omarchy-tailscale-bridge`) for bridging a second tailnet via a userspace `tailscaled`; it is available upstream and not adopted by this layer.
 
 ## Verify and use
 
@@ -99,6 +105,18 @@ ss -ltn 'sport = :5900'
 After desktop login and Tailscale enrollment, the listener should show only the Tailscale IPv4 address. Then verify viewing and control from another approved computer. A running service while logged out of Tailscale is waiting, not proof of a reachable desktop. It shares your existing logged-in desktop; it does not unlock disk encryption, boot a powered-off Mac, create a headless display, or bypass the lock screen. Keep the physical display attached for this normal path.
 
 To turn sharing off, run `systemctl --user disable --now groundwork-screen-share.service` and use `--without-screen-sharing` on later installer runs. Local credentials remain for recovery; remove only the private config if you deliberately want to discard them. The service and helper use Groundwork-specific names and do not replace an existing generic WayVNC config.
+
+## Controlling Macs with Remmina
+
+In the other direction—controlling a remote Mac from this Omarchy machine—setup installs `remmina` and `libvncserver` from Arch Linux ARM `extra` (`omarchy pkg add remmina` and `omarchy pkg add libvncserver`). `libvncserver` supplies the VNC client library Remmina's VNC plugin requires.
+
+1. On each target Mac, enable macOS Screen Sharing in **System Settings → General → Sharing → Screen Sharing**. macOS listens on TCP 5900. Keep that port off public networks and connect over your personal Tailscale tailnet.
+2. On Omarchy, open **Remmina** from `Super+Space`, choose protocol **VNC**, and enter `<mac-tailscale-name>:5900` (the Mac's Tailscale MagicDNS name or Tailscale IPv4 address). Sign in with the macOS user account when prompted.
+3. While Remmina is focused, press `Super+F12` to enter Hyprland's `passthrough` submap. Local Hyprland `Super` shortcuts pause so Command and system shortcuts go straight to the remote Mac instead of being intercepted locally. Press `Super+F12` again to exit passthrough and return to Omarchy's normal keymap. (From a terminal, `hyprctl dispatch 'hl.dsp.submap("reset")'` exits passthrough if needed.)
+
+`groundwork-doctor` checks read-only that `remmina`, its VNC plugin (`/usr/lib/remmina/plugins/remmina-plugin-vnc.so`), and `libvncserver` (`/usr/lib/libvncclient.so*`) are installed.
+
+For lower latency or higher frame rates (video, animation, or heavy scrolling), `moonlight-qt` on Omarchy paired with Sunshine on the Mac is an optional higher-FPS alternative outside this default VNC setup.
 
 ## Update and recover
 

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Data and web"
+  short_description: "API contracts, migrations, SQL, and web stacks"
+  default_prompt: "Use $data-and-web for OpenAPI, migrations, SQL plans, Next.js, or SST deploys."

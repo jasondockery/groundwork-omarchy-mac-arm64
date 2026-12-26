@@ -131,7 +131,10 @@ class T3InstallTests(unittest.TestCase):
     def test_new_install_runs_omarchys_installer_once(self):
         result = self.run_install()
         self.assertEqual(self.installer_calls(), [INSTALLER])
-        self.assertFalse(any(call[0] == 'curl' for call in self.calls()))
+        self.assertFalse(any(
+            call[0] == 'curl' and 'pkgs.superlogical.com/rex/' not in ' '.join(call)
+            for call in self.calls()
+        ))
         self.assertTrue(self.appimage.is_file())
         self.assertEqual(os.readlink(self.link), str(self.app_cli))
         self.assertIn('Open T3 Code once from the app launcher', result.stdout)

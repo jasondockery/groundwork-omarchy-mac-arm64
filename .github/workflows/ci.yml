@@ -9,9 +9,10 @@ on:
 permissions:
   contents: read
 
-# A new push to a pull request cancels its older run. Pushes to main each run.
+# A new push to a pull request cancels its older run. Pushes to main and
+# manual dispatches each get their own group so one cannot replace the other.
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.sha }}
+  group: ci-${{ github.event.pull_request.number || format('{0}-{1}', github.event_name, github.sha) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # Budget: the blocking PR tier finishes in about 5 minutes of wall-clock time
@@ -32,14 +33,14 @@ jobs:
   tests:
     name: tests (shard ${{ matrix.shard }})
     runs-on: ubuntu-26.04
-    # A shard takes about three minutes; ten only catches a hang.
+    # A shard takes about four minutes; ten only catches a hang.
     timeout-minutes: 10
     strategy:
       # Let every shard finish so one run reports every failing test.
       fail-fast: false
       matrix:
         # Must be 0..SHARDS-1 from scripts/ci-test-shard.py; a test checks it.
-        shard: [0, 1, 2, 3, 4, 5]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -62,12 +63,21 @@ jobs:
             echo "bubblewrap cannot configure loopback here, so the T3 smoke tests stay skipped"
           fi
       # Each shard discovers the whole suite, checks that every test ID is in
-      # exactly one shard, and runs only its own IDs.
+      # exactly one shard, writes the sha256 of the sorted IDs for the gate,
+      # and runs only its own IDs.
       - name: Exercise isolated installer fixtures
-        run: python3 -B scripts/ci-test-shard.py run --shard ${{ matrix.shard }}
+        run: python3 -B scripts/ci-test-shard.py run --shard ${{ matrix.shard }} --digest-file shard-${{ matrix.shard }}.sha256
+      - name: Upload shard discovered ID digest
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: shard-digest-${{ matrix.shard }}
+          path: shard-${{ matrix.shard }}.sha256
+          retention-days: 1
+          if-no-files-found: error
 
   # The stable check name. It passes only when the syntax job and every shard
-  # passed; a skipped or cancelled child fails it.
+  # passed and every shard discovered the same test IDs; a skipped or cancelled
+  # child fails it.
   installer:
     if: always()
     needs: [shell-syntax, tests]
@@ -81,3 +91,14 @@ jobs:
         run: |
           echo "shell-syntax: $SYNTAX, tests: $TESTS"
           test "$SYNTAX" = success && test "$TESTS" = success
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download shard discovered ID digests
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: shard-digest-*
+          path: shard-digests
+          merge-multiple: true
+      - name: Verify every shard discovered the same test IDs
+        run: python3 -B scripts/ci-test-shard.py check-digests --digest-dir shard-digests

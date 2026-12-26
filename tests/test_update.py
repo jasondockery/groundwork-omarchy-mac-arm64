@@ -1,6 +1,6 @@
 """Real local Git transport; isolated home and mocked machine-owner commands."""
 import fcntl
-from contextlib import contextmanager, redirect_stdout
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 import hashlib
 import importlib.util
 import io
@@ -171,7 +171,8 @@ class UpdateTests(unittest.TestCase):
                         patch.object(updater.platform, 'system', return_value='Linux'),
                         patch.object(updater.platform, 'machine', return_value='aarch64'),
                         patch.object(updater.shutil, 'which', side_effect=lambda name: '/fixture/' + name),
-                        patch.object(updater, 'page_size', return_value=4096)]
+                        patch.object(updater, 'page_size', return_value=4096),
+                        patch.object(updater, 'interactive_terminal', return_value=True)]
         for item in self.patches:
             item.start()
             self.addCleanup(item.stop)
@@ -197,6 +198,7 @@ class UpdateTests(unittest.TestCase):
         self.initial = self.git('rev-parse', 'HEAD')
         self.machine_calls = []
         self.failure = None
+        self.pacman_answers = {}
         self.readelf = {}
         self.machine_kwargs = []
         self.blip_listed = False
@@ -256,6 +258,11 @@ class UpdateTests(unittest.TestCase):
             return (completed.stdout or '').strip()
         self.machine_calls.append(args)
         self.machine_kwargs.append(kwargs)
+        answer = self.pacman_answers.get(tuple(args))
+        if answer is not None:
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
         if args[0] == self.failure:
             raise updater.UpdateError('fixture stage failed')
         if args[0] == 't3':
@@ -267,6 +274,9 @@ class UpdateTests(unittest.TestCase):
             raise updater.UpdateError('FreeTube user Flatpak update failed')
         if args[:3] == ['flatpak', '--user', 'list']:
             return 'com.bitwarden.desktop\nio.freetubeapp.FreeTube\norg.example.Unowned'
+        # A failure without pacman's absence phrase is unknown, not a missing package.
+        if args[:2] == ['pacman', '-Si'] and 'bitwarden' in args:
+            raise updater.UpdateError('pacman failed (exit 1).')
         if args == ['omarchy', 'plugin', 'list', '--json']:
             if self.blip_listed:
                 return '[{"id": "nixfred.blip", "enabled": true}]'
@@ -330,7 +340,8 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(self.machine_calls[0], ['omarchy', 'update'])
         # T3 Code updates itself (decision 0020); update-all runs no t3 command.
         self.assertFalse(any(call[0] == 't3' for call in self.machine_calls))
-        self.assertIn(['flatpak', '--user', 'update', '--noninteractive', 'com.bitwarden.desktop'], self.machine_calls)
+        # The fixture's pacman -Si failure has no absence phrase, so the installed Flatpak stays put.
+        self.assertNotIn(['flatpak', '--user', 'update', '--noninteractive', 'com.bitwarden.desktop'], self.machine_calls)
         self.assertIn(['flatpak', '--user', 'update', '--noninteractive', 'io.freetubeapp.FreeTube'], self.machine_calls)
         self.assertNotIn('org.example.Unowned', str(self.machine_calls))
         self.assertFalse(any(call[:2] == ['omarchy', 'plugin'] for call in self.machine_calls))
@@ -493,8 +504,18 @@ class UpdateTests(unittest.TestCase):
         (self.seed / 'scripts/apply-layer.sh').write_text(script)
         for name in ('seed-obsidian.py', 'groundwork-screen-share.py',
                      'groundwork-syncthing.py', 'omarchy-plugins.py',
-                     'groundwork-node-pin.py', 'groundwork-commit-guard.py', 'groundwork-tmp.py'):
+                     'groundwork-node-pin.py', 'groundwork-commit-guard.py',
+                     'groundwork-git-credential.py',
+                     'groundwork-grep-threads.py', 'groundwork-tmp.py', 'groundwork-storage.py',
+                     'groundwork-antigravity.py', 'groundwork-rex.py'):
             (self.seed / 'scripts' / name).write_text('# fixture\n')
+        dropin = self.seed / 'config'
+        dropin.mkdir()
+        (dropin / 'plocate-updatedb.service.d.conf').write_text('# fixture\n')
+        (dropin / 'groundwork-easyeffects.service').write_text('# fixture\n')
+        (dropin / 'groundwork-antigravity.lua').write_text('-- fixture\n')
+        (dropin / 'rex-init.lua').write_text('-- fixture\n')
+        (self.seed / 'packages/hypr/.config/hypr/passthrough.lua').write_text('-- fixture\n')
         self.commit(self.seed)
         self.command('git', '-C', str(self.seed), 'push', 'origin', 'main')
         self.assertEqual(self.git('rev-parse', 'HEAD'), pinned)
@@ -571,7 +592,87 @@ class UpdateTests(unittest.TestCase):
         with self.assertRaises(updater.UpdateError):
             updater.update('all')
         self.assertEqual(self.git('rev-parse', 'HEAD'), self.initial)
-        self.assertEqual(self.machine_calls, [['omarchy', 'update']])
+        self.assertEqual(self.machine_calls[0], ['omarchy', 'update'])
+        # Only read-only package queries may follow the failure (issue #160).
+        self.assertTrue(all(call[0] in ('pacman', 'vercmp') for call in self.machine_calls[1:]), self.machine_calls)
+
+    def ffmpeg_mismatch(self, overrides=None):
+        answers = {
+            ('pacman', '-Si', 'ffmpeg'): 'Repository      : omarchy\nName            : ffmpeg\nVersion         : 2:9.0.2-2.1\n',
+            ('pacman', '-Si', 'extra/ffmpeg'): 'Repository      : extra\nName            : ffmpeg\nVersion         : 2:9.0.2-5\n',
+            ('vercmp', '2:9.0.2-5', '2:9.0.2-2.1'): '1',
+            ('pacman', '-Qi', 'ffmpeg'): 'Name            : ffmpeg\nDepends On      : alsa-lib  libplacebo  libplacebo.so=360-64\n                  zlib\n',
+            ('pacman', '-Si', 'libplacebo'): 'Repository      : extra\nName            : libplacebo\nProvides        : libplacebo.so=387-64\n',
+            ('pacman', '-Qi', 'libplacebo'): 'Name            : libplacebo\nRequired By     : ffmpeg  mpv  some-aur-thing  bad;name\n',
+            ('pacman', '-Si', 'extra/mpv'): 'Repository      : extra\nName            : mpv\n',
+            ('pacman', '-Si', 'extra/some-aur-thing'): updater.UpdateError('pacman failed (exit 1).'),
+        }
+        answers.update(overrides or {})
+        self.pacman_answers = answers
+
+    def failed_omarchy_update(self):
+        self.candidate()
+        self.failure = 'omarchy'
+        errors = io.StringIO()
+        with redirect_stderr(errors), self.assertRaises(updater.UpdateError):
+            updater.update('all')
+        return errors.getvalue()
+
+    def test_ffmpeg_shadow_prints_the_repair_command_and_runs_nothing(self):
+        self.ffmpeg_mismatch()
+        errors = self.failed_omarchy_update()
+        self.assertIn('Hint: this looks like the ffmpeg problem', errors)
+        self.assertIn('sudo pacman -S extra/ffmpeg extra/libplacebo extra/mpv\n', errors)
+        self.assertIn('libplacebo.so=360-64', errors)
+        self.assertNotIn('some-aur-thing', errors)
+        self.assertNotIn('bad;name', errors)
+        self.assertIn('was not run here', errors)
+        for call in self.machine_calls:
+            self.assertNotIn(call[0], ('sudo', 'pkexec'))
+            self.assertFalse(call[0] == 'pacman' and call[1].startswith('-S') and call[1] != '-Si', call)
+        self.assertEqual(self.git('rev-parse', 'HEAD'), self.initial)
+
+    def test_no_ffmpeg_hint_when_ffmpeg_is_not_from_the_omarchy_repo(self):
+        # Only the repository differs from the mismatch fixture, so no later check can hide a broken one.
+        self.ffmpeg_mismatch({('pacman', '-Si', 'ffmpeg'): 'Repository      : extra\nVersion         : 2:9.0.2-2.1\n'})
+        self.assertNotIn('Hint:', self.failed_omarchy_update())
+        self.assertNotIn(['pacman', '-Si', 'extra/ffmpeg'], self.machine_calls)
+
+    def test_no_ffmpeg_hint_when_the_omarchy_build_is_not_older(self):
+        self.ffmpeg_mismatch({('vercmp', '2:9.0.2-5', '2:9.0.2-2.1'): '0'})
+        self.assertNotIn('Hint:', self.failed_omarchy_update())
+
+    def test_no_ffmpeg_hint_when_the_soname_pin_is_still_provided(self):
+        self.ffmpeg_mismatch({('pacman', '-Si', 'libplacebo'):
+                                'Repository      : extra\nProvides        : libplacebo.so=360-64\n'})
+        self.assertNotIn('Hint:', self.failed_omarchy_update())
+
+    def test_failing_pacman_probe_leaves_the_original_error_alone(self):
+        self.ffmpeg_mismatch({('pacman', '-Si', 'extra/ffmpeg'): updater.UpdateError('pacman failed (exit 1).')})
+        errors = self.failed_omarchy_update()
+        self.assertIn(['pacman', '-Si', 'extra/ffmpeg'], self.machine_calls)
+        self.assertNotIn('Hint:', errors)
+        self.assertIn('Update incomplete', errors)
+
+    def test_pacman_queries_use_the_c_locale(self):
+        self.ffmpeg_mismatch()
+        self.failed_omarchy_update()
+        queries = [kwargs for call, kwargs in zip(self.machine_calls, self.machine_kwargs)
+                   if call[0] in ('pacman', 'vercmp')]
+        self.assertTrue(queries)
+        for kwargs in queries:
+            self.assertEqual(kwargs.get('extra_env'), {'LC_ALL': 'C'})
+
+    def test_pacman_fields_reads_only_the_first_entry_and_joins_wrapped_lines(self):
+        text = ('Repository      : omarchy\nName            : ffmpeg\nProvides        : a  b\n'
+                '                  c\n\nRepository      : extra\nName            : ffmpeg\n'
+                '                  tail\n')
+        fields = updater.pacman_fields(text)
+        self.assertEqual(fields['Repository'], 'omarchy')
+        self.assertEqual(fields['Provides'], 'a  b c')
+        self.assertNotIn('tail', ' '.join(fields.values()))
+        self.assertFalse(updater.PACKAGE_NAME.match('-foo'))
+        self.assertTrue(updater.PACKAGE_NAME.match('lib32-mesa+x'))
 
     def test_tmp_on_disk_opt_out_is_saved_and_opting_back_in_removes_it(self):
         # Decision 0022: only the opt-out is stored; on is the default.
@@ -582,6 +683,56 @@ class UpdateTests(unittest.TestCase):
         updater.register(str(self.source), '0', '0', vault, '0', '0', '', '0', '1')
         self.assertNotIn('tmp_on_disk', json.loads(self.config.read_text()))
         self.assertTrue(updater.tmp_on_disk_enabled(updater.settings()))
+
+    def test_easyeffects_opt_out_is_saved_and_opting_back_in_removes_it(self):
+        # Decision 0024: only the opt-out is stored; on is the default.
+        vault = str(self.home / 'Notes')
+        updater.register(str(self.source), '0', '0', vault, '0', '0', '', '0', '1', '0')
+        self.assertIs(json.loads(self.config.read_text())['easyeffects'], False)
+        self.assertFalse(updater.easyeffects_enabled(updater.settings()))
+        updater.register(str(self.source), '0', '0', vault, '0', '0', '', '0', '1', '1')
+        self.assertNotIn('easyeffects', json.loads(self.config.read_text()))
+        self.assertTrue(updater.easyeffects_enabled(updater.settings()))
+
+    def test_tailscale_opt_out_is_saved_and_opting_back_in_removes_it(self):
+        # Decision 0025: only the opt-out is stored; on is the default.
+        vault = str(self.home / 'Notes')
+        updater.register(str(self.source), '0', '0', vault, '0', '0', '', '0', '1', '1', '0')
+        self.assertIs(json.loads(self.config.read_text())['tailscale'], False)
+        self.assertFalse(updater.tailscale_enabled(updater.settings()))
+        updater.register(str(self.source), '0', '0', vault, '0', '0', '', '0', '1', '1', '1')
+        self.assertNotIn('tailscale', json.loads(self.config.read_text()))
+        self.assertTrue(updater.tailscale_enabled(updater.settings()))
+
+    def test_antigravity_opt_out_is_saved_and_opting_back_in_removes_it(self):
+        # Issue 162: only the opt-out is stored; on is the default.
+        vault = str(self.home / 'Notes')
+        updater.register(str(self.source), '0', '0', vault, '0', '0', '', '0', '1', '1', '1', '0')
+        saved = json.loads(self.config.read_text())
+        self.assertIs(saved['antigravity'], False)
+        self.assertFalse(updater.antigravity_enabled(updater.settings()))
+        updater.register(str(self.source), '0', '0', vault, '0', '0', '', '0', '1', '1', '1', '1')
+        self.assertNotIn('antigravity', json.loads(self.config.read_text()))
+        self.assertTrue(updater.antigravity_enabled(updater.settings()))
+        broken = dict(json.loads(self.config.read_text()), antigravity='no')
+        self.config.write_text(json.dumps(broken))
+        with self.assertRaises(updater.UpdateError):
+            updater.settings()
+
+    def test_rex_opt_out_is_saved_and_opting_back_in_removes_it(self):
+        # Issue 164: only the opt-out is stored; on is the default.
+        vault = str(self.home / 'Notes')
+        updater.register(str(self.source), '0', '0', vault, '0', '0', '', '0', '1', '1', '1', '1', '0')
+        saved = json.loads(self.config.read_text())
+        self.assertIs(saved['rex'], False)
+        self.assertFalse(updater.rex_enabled(updater.settings()))
+        updater.register(str(self.source), '0', '0', vault, '0', '0', '', '0', '1', '1', '1', '1', '1')
+        self.assertNotIn('rex', json.loads(self.config.read_text()))
+        self.assertTrue(updater.rex_enabled(updater.settings()))
+        broken = dict(json.loads(self.config.read_text()), rex='no')
+        self.config.write_text(json.dumps(broken))
+        with self.assertRaises(updater.UpdateError):
+            updater.settings()
 
     def test_failed_keyd_copy_and_newer_candidate_keep_both_retry_boundaries_recoverable(self):
         installed = self.root / 'installed-keyd.conf'
@@ -699,13 +850,13 @@ python3 "{self.source}/scripts/groundwork-update.py" register "{self.source}" 1 
         self.assertIn('Omarchy update command completed', receipt['completed'])
         self.assertIn('Groundwork configuration applied', receipt['completed'])
         self.assertIn('T3 Code updates itself; no page-size check on 4 KiB pages', receipt['completed'])
-        self.assertIn('Bitwarden user Flatpak update command completed', receipt['completed'])
+        self.assertNotIn('Bitwarden user Flatpak update command completed', receipt['completed'])
         self.assertIn('FreeTube user Flatpak update failed', receipt['completed'])
         self.assertNotIn('FreeTube user Flatpak update command completed', receipt['completed'])
         self.assertEqual(len(receipt['warnings']), 1)
         self.assertIn('FreeTube user Flatpak update failed', receipt['warnings'][0])
         self.assertIn('Warning: FreeTube user Flatpak update failed', errors.getvalue())
-        self.assertIn(['flatpak', '--user', 'update', '--noninteractive', 'com.bitwarden.desktop'], self.machine_calls)
+        self.assertNotIn(['flatpak', '--user', 'update', '--noninteractive', 'com.bitwarden.desktop'], self.machine_calls)
         self.assertIn(['flatpak', '--user', 'update', '--noninteractive', 'io.freetubeapp.FreeTube'], self.machine_calls)
 
     def update_all(self, result='completed'):
@@ -713,7 +864,8 @@ python3 "{self.source}/scripts/groundwork-update.py" register "{self.source}" 1 
             self.assertEqual(updater.update('all'), result)
         receipt = json.loads((self.state / 'update-all-last-success.json').read_text())
         self.assertEqual(receipt['result'], result)
-        self.assertIn('Bitwarden user Flatpak update command completed', receipt['completed'])
+        self.assertNotIn('Bitwarden user Flatpak update command completed', receipt['completed'])
+        self.assertNotIn(['flatpak', '--user', 'update', '--noninteractive', 'com.bitwarden.desktop'], self.machine_calls)
         self.assertIn('FreeTube user Flatpak update command completed', receipt['completed'])
         return output.getvalue() + errors.getvalue(), receipt
 
@@ -768,6 +920,54 @@ python3 "{self.source}/scripts/groundwork-update.py" register "{self.source}" 1 
         with self.assertRaisesRegex(updater.UpdateError, 'regular'):
             updater.settings()
 
+    def test_matching_input_file_is_not_a_local_override(self):
+        template = self.source / 'packages/hypr/.config/hypr/input.lua'
+        self.input.unlink()
+        self.input.write_bytes(template.read_bytes())
+        updater.managed_files(json.loads(self.config.read_text()), self.source)
+        self.assertFalse(self.input.is_symlink())
+        self.assertEqual(self.input.read_bytes(), template.read_bytes())
+
+    def test_managed_files_protects_local_passthrough_override(self):
+        saved = json.loads(self.config.read_text())
+        target = self.home / '.config/hypr/passthrough.lua'
+        template = self.source / 'packages/hypr/.config/hypr/passthrough.lua'
+
+        # Pre-#173 checkouts lack the template, so managed_files skips passthrough.lua.
+        target.write_text('-- pre-173 file\n')
+        updater.managed_files(saved, self.source)
+        target.unlink()
+
+        # Add passthrough.lua to the checkout.
+        (self.seed / 'packages/hypr/.config/hypr/passthrough.lua').write_text('-- passthrough template\n')
+        self.commit(self.seed)
+        self.command('git', '-C', str(self.seed), 'push', 'origin', 'main')
+        self.git('pull', '--ff-only', 'origin', 'main')
+
+        # Absent target is allowed (upgrade before stow runs).
+        updater.managed_files(saved, self.source)
+
+        # Symlink to checkout template is allowed.
+        target.symlink_to(template)
+        updater.managed_files(saved, self.source)
+
+        # Matching regular copy is allowed.
+        target.unlink()
+        target.write_bytes(template.read_bytes())
+        updater.managed_files(saved, self.source)
+
+        # Local override blocks update('layer') and is preserved.
+        target.write_text('-- local passthrough override\n')
+        with self.assertRaisesRegex(updater.UpdateError, 'passthrough.*local override'):
+            updater.update('layer')
+        self.assertEqual(target.read_text(), '-- local passthrough override\n')
+
+        # Broken or foreign symlink also blocks managed_files.
+        target.unlink()
+        target.symlink_to(self.home / 'nonexistent-passthrough.lua')
+        with self.assertRaisesRegex(updater.UpdateError, 'passthrough.*local override'):
+            updater.managed_files(saved, self.source)
+
     def test_help_and_invalid_arguments_run_no_commands_or_writes(self):
         before = self.config.read_bytes()
         with patch.object(updater, 'run', side_effect=AssertionError('unexpected command')):
@@ -808,11 +1008,14 @@ python3 "{self.source}/scripts/groundwork-update.py" register "{self.source}" 1 
         target = self.root / 'other-doctor'
         target.write_text(f'#!/bin/sh\n{updater.MARKER}\n')
         binary = b'\x7fELF\xff\xfe\x00' + bytes(range(256))
+        binary_with_marker = b'\x7fELF\xff\xfe' + updater.MARKER.encode() + b'\x80\xff'
         for label, make, check in (
                 ('symlink', lambda: command.symlink_to(target),
                  lambda: self.assertEqual(os.readlink(command), str(target))),
                 ('binary', lambda: command.write_bytes(binary),
-                 lambda: self.assertEqual(command.read_bytes(), binary))):
+                 lambda: self.assertEqual(command.read_bytes(), binary)),
+                ('non-utf8-with-marker', lambda: command.write_bytes(binary_with_marker),
+                 lambda: self.assertEqual(command.read_bytes(), binary_with_marker))):
             with self.subTest(label):
                 command.unlink()
                 make()
@@ -821,6 +1024,16 @@ python3 "{self.source}/scripts/groundwork-update.py" register "{self.source}" 1 
                 check()
                 self.assertIn('left alone', errors.getvalue())
         self.assertEqual(target.read_text(), f'#!/bin/sh\n{updater.MARKER}\n')
+
+    def test_non_utf8_file_with_marker_is_refused_as_foreign_not_unicode_error(self):
+        binary_with_marker = b'\x7fELF\xff\xfe' + updater.MARKER.encode() + b'\x80\xff'
+        command = self.home / '.local/bin/update-all'
+        command.write_bytes(binary_with_marker)
+        with self.assertRaisesRegex(updater.UpdateError, 'another setup'):
+            updater.atomic_write(command, f'#!/bin/sh\n{updater.MARKER}\n', owned=True)
+        with self.assertRaisesRegex(updater.UpdateError, 'another setup'):
+            updater.register(str(self.source), '0', '0', str(self.home / 'Notes'))
+        self.assertEqual(command.read_bytes(), binary_with_marker)
 
     def test_actual_installed_launchers_expose_help_and_reject_invalid_input(self):
         for name in ['update-all', 'groundwork-update']:
@@ -843,7 +1056,7 @@ python3 "{self.source}/scripts/groundwork-update.py" register "{self.source}" 1 
             ('Host tools check', [python, str(self.source / 'scripts/groundwork-doctor.py'), '--brief']),
         ])
         self.assertTrue(all(0 < deadline <= 60 for _, _, deadline in self.report_calls))
-        self.assertIn('Reports: no Omarchy offers, PATH shadows, low disk space, missing host tools, or temp storage problems.', output.getvalue())
+        self.assertIn('Reports: no Omarchy offers, PATH shadows, low disk space, missing host tools, temp storage problems, or storage defaults.', output.getvalue())
         self.report_calls.clear()
         updater.update('layer')
         updater.update('all', check=True)
@@ -854,7 +1067,7 @@ python3 "{self.source}/scripts/groundwork-update.py" register "{self.source}" 1 
             updater.update('all')
         tail = output.getvalue().split('FreeTube user Flatpak update command completed', 1)[1]
         self.assertEqual([line for line in tail.splitlines() if line.strip()],
-                         ['Reports: no Omarchy offers, PATH shadows, low disk space, missing host tools, or temp storage problems.'])
+                         ['Reports: no Omarchy offers, PATH shadows, low disk space, missing host tools, temp storage problems, or storage defaults.'])
         self.report_answers['Disk report'] = 'Disk: 9.0 GiB free on /, under the 10.0 GiB Omarchy needs to update.'
         with patch('sys.stdout', new_callable=io.StringIO) as output:
             updater.update('all')
@@ -1005,6 +1218,9 @@ def run(args, **kwargs):
         log.write(json.dumps(args) + '\\n')
     if args[:3] == ['flatpak', '--user', 'list']:
         return 'com.bitwarden.desktop\\nio.freetubeapp.FreeTube'
+    # A failure without pacman's absence phrase is unknown, not a missing package.
+    if args[:2] == ['pacman', '-Si'] and 'bitwarden' in args:
+        raise UpdateError('pacman failed (exit 1).')
     return ''
 shutil.which = lambda name: '/fixture/' + name
 def update_t3(completed, warnings, source):
@@ -1073,6 +1289,7 @@ def run_report(label, argv, deadline):
         self.assertFalse(any(call[0] == 'flatpak' for call in self.machine_calls))
         self.assertFalse(any('groundwork-t3-launcher.py' in ' '.join(call) for call in self.machine_calls))
         calls = [json.loads(line) for line in log.read_text().splitlines()]
+        self.assertNotIn(['flatpak', '--user', 'update', '--noninteractive', 'com.bitwarden.desktop'], calls)
         self.assertIn(['flatpak', '--user', 'update', '--noninteractive', 'io.freetubeapp.FreeTube'], calls)
         self.assertTrue(any(call[-1] == 'reconcile' for call in calls))
         # The closing reports ran in the new code, once each, and not in the old.
@@ -1171,15 +1388,84 @@ def run_report(label, argv, deadline):
     def blip_update_calls(self):
         return [call for call in self.machine_calls if call[:3] == ['omarchy', 'plugin', 'update']]
 
+    def test_update_all_fails_fast_without_an_interactive_terminal(self):
+        self.candidate()
+        with patch.object(updater, 'interactive_terminal', return_value=False):
+            with self.assertRaisesRegex(
+                updater.UpdateError,
+                r'stdin, stdout, and stderr must all be a terminal.*'
+                r'piping or redirecting update-all.*'
+                r'Rerun update-all in an interactive terminal without redirecting output\.',
+            ):
+                updater.update('all')
+        self.assertEqual(self.machine_calls, [])
+        self.assertEqual(self.git('rev-parse', 'HEAD'), self.initial)
+        self.assertFalse((self.state / 'update-all-last-success.json').exists())
+
+    def test_update_all_cli_fails_fast_without_a_tty(self):
+        # A real subprocess with captured pipes has no TTY on stdin/stdout/stderr.
+        # Patch only the Apple Silicon platform check so this also runs on x86_64 CI.
+        fake_bin = self.root / 'fake-bin'
+        fake_bin.mkdir()
+        fake_omarchy = fake_bin / 'omarchy'
+        fake_omarchy.write_text('#!/bin/sh\necho SHOULD_NOT_RUN >&2\nexit 99\n')
+        fake_omarchy.chmod(0o755)
+        driver = (
+            'import platform, runpy, sys\n'
+            'platform.system = lambda: "Linux"\n'
+            'platform.machine = lambda: "aarch64"\n'
+            'sys.argv = [sys.argv[1], "all"]\n'
+            'runpy.run_path(sys.argv[0], run_name="__main__")\n'
+        )
+        env = dict(os.environ, PATH=f'{fake_bin}:{os.environ.get("PATH", "")}')
+        result = subprocess.run(
+            [sys.executable, '-c', driver, str(self.home / '.local/lib/groundwork/omarchy-update.py')],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=10,
+        )
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('Groundwork: update-all requires an interactive terminal', result.stderr)
+        self.assertIn('stdin, stdout, and stderr must all be a terminal', result.stderr)
+        self.assertIn('piping or redirecting update-all', result.stderr)
+        self.assertIn('Rerun update-all in an interactive terminal without redirecting output.', result.stderr)
+        self.assertNotIn('SHOULD_NOT_RUN', result.stderr)
+
+    def test_update_all_invokes_omarchy_update_with_an_interactive_terminal(self):
+        with patch.object(updater, 'interactive_terminal', return_value=True):
+            updater.update('all')
+        self.assertEqual(self.machine_calls[0], ['omarchy', 'update'])
+        self.assertIs(self.machine_kwargs[0].get('capture'), False)
+
+    def test_update_all_check_succeeds_without_an_interactive_terminal(self):
+        self.candidate()
+        with patch.object(updater, 'interactive_terminal', return_value=False):
+            updater.update('all', check=True)
+        self.assertEqual(self.machine_calls, [])
+        self.assertEqual(self.git('rev-parse', 'HEAD'), self.initial)
+        self.assertFalse((self.state / 'update-all-last-success.json').exists())
+
+    def test_layer_update_succeeds_without_an_interactive_terminal(self):
+        self.candidate()
+        with patch.object(updater, 'interactive_terminal', return_value=False):
+            self.assertEqual(updater.update('layer'), 'completed')
+        self.assertEqual(self.input.read_text(), 'new settings\n')
+        self.assertEqual(self.machine_calls, [['bash', str(self.source / 'scripts/apply-layer.sh'), '--update']])
+        self.assertTrue((self.state / 'groundwork-update-last-success.json').is_file())
+
     def test_blip_update_is_skipped_without_a_tty(self):
         self.enable_saved_blip()
+        completed = []
         output = io.StringIO()
-        with redirect_stdout(output):
-            updater.update('all')
+        with redirect_stdout(output), patch.object(updater, 'interactive_terminal', return_value=False):
+            updater.update_blip(completed)
         self.assertEqual(self.blip_update_calls(), [])
         self.assertNotIn('--yes', [arg for call in self.machine_calls if call[:2] == ['omarchy', 'plugin'] for arg in call])
         self.assertIn('interactive terminal', output.getvalue())
         self.assertIn('never passed --yes', output.getvalue())
+        self.assertIn('Blip update skipped; no interactive terminal', completed)
 
     def test_layer_update_does_not_update_blip(self):
         self.enable_saved_blip()
@@ -1558,6 +1844,16 @@ class ProcessTests(unittest.TestCase):
         self.assertGreater(checked.count(0), 1)
         self.assertEqual(stopped.getvalue().count('Could not check the remaining processes'), 1)
 
+    def test_interactive_terminal_requires_stdin_stdout_and_stderr_ttys(self):
+        for fds, expected in (
+            ({0: True, 1: True, 2: True}, True),
+            ({0: False, 1: True, 2: True}, False),
+            ({0: True, 1: False, 2: True}, False),
+            ({0: True, 1: True, 2: False}, False),
+        ):
+            with self.subTest(fds=fds), patch.object(updater.os, 'isatty', side_effect=fds.__getitem__):
+                self.assertIs(updater.interactive_terminal(), expected)
+
     def test_terminal_less_interactive_stage_keeps_its_heartbeat(self):
         with patch.object(updater, 'HEARTBEAT_SECONDS', 0.1), patch('sys.stdout', new_callable=io.StringIO) as output, \
                 patch.object(updater.os, 'isatty', return_value=False):
@@ -1715,9 +2011,9 @@ class T3GateTests(unittest.TestCase):
         self.app.write_bytes(data)
         self.app.chmod(0o755)
 
-    def stage(self, data, version=CANDIDATE, sha512=None):
+    def stage(self, data, version=CANDIDATE, sha512=None, name=None):
         self.pending.mkdir(parents=True, exist_ok=True)
-        name = f'T3-Code-{version}-arm64.AppImage'
+        name = name or f'T3-Code-{version}-arm64.AppImage'
         (self.pending / name).write_bytes(data)
         (self.pending / 'update-info.json').write_text(json.dumps(
             {'fileName': name, 'sha512': sha512 or appimage_sha512(data), 'isAdminRightsRequired': False}))
@@ -1921,6 +2217,58 @@ class T3GateTests(unittest.TestCase):
         _, warnings, _ = self.gate()
         self.assertEqual(len(warnings), 1)
         self.assertIn('No T3 Code nightly that passes on 16 KiB pages was found', warnings[0])
+
+    def test_fallback_accepts_unversioned_nightly_feed_path(self):
+        older = '0.1.5-nightly.20261029.3873'
+        data = fake_appimage(older)
+        self.releases = {older: data}
+        self.install(fake_appimage(CANDIDATE, smoke='crash'))
+        name = 'T3-Code-Nightly-arm64.AppImage'
+        base = f'{updater.T3_DOWNLOADS}/v{older}/'
+        real = self.fake_fetch
+
+        def nightly_feed(url, deadline=60, out=None):
+            self.fetched.append(url)
+            if url == base + updater.T3_FEED:
+                return (f'version: {older}\npath: {name}\nsha512: {appimage_sha512(data)}\n').encode()
+            if url == base + name:
+                if out is None:
+                    return data
+                out.write(data)
+                return b''
+            return real(url, deadline, out)
+
+        with patch.object(updater, 'fetch', side_effect=nightly_feed):
+            completed, warnings, _ = self.gate()
+        self.assertEqual(warnings, [])
+        self.assertEqual(completed, [f'T3 Code replaced with checked {older}'])
+        self.assertEqual(self.app.read_bytes(), data)
+        self.assertEqual(self.last_good()['version'], older)
+        self.assertIn(base + name, self.fetched)
+
+    def test_fallback_rejects_unrelated_feed_paths(self):
+        older = '0.1.5-nightly.20261029.3873'
+        data = fake_appimage(older)
+        bad = fake_appimage(CANDIDATE, smoke='crash')
+        self.releases = {older: data}
+        base = f'{updater.T3_DOWNLOADS}/v{older}/'
+        real = self.fake_fetch
+        for path in ('T3-Code-Nightly-x86_64.AppImage', '../../evil.AppImage',
+                     'T3-Code-Other-arm64.AppImage', 'T3-Code-0.1.1-arm64.AppImage'):
+            with self.subTest(path=path):
+                self.install(bad)
+
+                def bad_feed(url, deadline=60, out=None, path=path):
+                    if url == base + updater.T3_FEED:
+                        return (f'version: {older}\npath: {path}\nsha512: {appimage_sha512(data)}\n').encode()
+                    return real(url, deadline, out)
+
+                with patch.object(updater, 'fetch', side_effect=bad_feed):
+                    completed, warnings, _ = self.gate()
+                self.assertEqual(completed, [])
+                self.assertEqual(len(warnings), 1)
+                self.assertIn('is not in the expected format', warnings[0])
+                self.assertEqual(self.app.read_bytes(), bad)
 
     def test_installed_smoke_timeout_or_wrong_version_is_a_warning_and_not_remembered(self):
         for behavior, text in ((dict(smoke='hang'), 'deadline'),
@@ -2157,6 +2505,59 @@ class T3GateTests(unittest.TestCase):
         self.assertTrue(staged.is_file())
         self.assertTrue((self.pending / 'update-info.json').is_file())
 
+    def test_staged_nightly_build_that_passes_stays_staged(self):
+        self.install(fake_appimage())
+        for name in ('T3-Code-Nightly-arm64.AppImage', 'T3-Code-Nightly-aarch64.AppImage'):
+            with self.subTest(name=name):
+                staged = self.stage(fake_appimage(CANDIDATE), name=name)
+                completed, warnings, output = self.gate()
+                self.assertEqual(warnings, [])
+                self.assertIn(f'T3 Code staged {CANDIDATE} checked', completed)
+                self.assertIn('T3 Code applies it when it quits', output)
+                self.assertTrue(staged.is_file())
+                self.assertTrue((self.pending / 'update-info.json').is_file())
+                staged.unlink()
+
+    def test_staged_nightly_build_smoke_mismatch_warns(self):
+        self.install(fake_appimage())
+        staged = self.stage(fake_appimage(CANDIDATE, smoke='wrong'), name='T3-Code-Nightly-arm64.AppImage')
+        _, warnings, _ = self.gate()
+        self.assertEqual(len(warnings), 1)
+        self.assertIn(f'printed 0.0.0-nightly.wrong, not {CANDIDATE}', warnings[0])
+        self.assertTrue(staged.is_file())
+        self.assertFalse((self.state / 't3-rejected.json').exists())
+
+    def test_rejected_staged_nightly_build_remembers_real_version_not_nightly(self):
+        self.install(fake_appimage())
+        self.gate()
+        staged = self.stage(fake_appimage(CANDIDATE, smoke='crash'), name='T3-Code-Nightly-arm64.AppImage')
+        completed, warnings, _ = self.gate()
+        self.assertEqual(warnings, [])
+        self.assertIn(f'T3 Code staged {CANDIDATE} rejected and removed', completed)
+        self.assertFalse(staged.exists())
+        self.assertFalse((self.pending / 'update-info.json').exists())
+        self.assertEqual(self.rejected(), {'rule': '0020', '16384': [CANDIDATE],
+                                           'reasons': {'16384': {CANDIDATE: 'smoke-crash'}}})
+        # A runtime rejection before extraction has no semver to remember, and never remembers "Nightly".
+        (self.state / 't3-rejected.json').unlink(missing_ok=True)
+        staged = self.stage(fake_appimage(CANDIDATE, load='bad'), name='T3-Code-Nightly-arm64.AppImage')
+        completed, warnings, _ = self.gate()
+        self.assertEqual(warnings, [])
+        self.assertIn('T3 Code staged T3-Code-Nightly-arm64.AppImage rejected and removed', completed)
+        self.assertFalse(staged.exists())
+        self.assertFalse((self.state / 't3-rejected.json').exists())
+
+    def test_staged_nightly_sha512_mismatch_is_removed_and_not_remembered(self):
+        self.install(fake_appimage())
+        staged = self.stage(fake_appimage(CANDIDATE), sha512=appimage_sha512(b'something else'),
+                            name='T3-Code-Nightly-arm64.AppImage')
+        _, warnings, _ = self.gate()
+        self.assertEqual(len(warnings), 1)
+        self.assertIn('did not match its sha512 and was removed', warnings[0])
+        self.assertFalse(staged.exists())
+        self.assertFalse((self.pending / 'update-info.json').exists())
+        self.assertFalse((self.state / 't3-rejected.json').exists())
+
     def test_rejected_staged_build_is_removed_and_remembered(self):
         cases = (
             (dict(load='t3code'), 'misaligned-load', 'ELF file(s) cannot be mapped (t3code)'),
@@ -2227,7 +2628,17 @@ class T3GateTests(unittest.TestCase):
         self.install(fake_appimage())
         self.pending.mkdir(parents=True)
         info = self.pending / 'update-info.json'
-        for record in ({'fileName': '../../evil.AppImage', 'sha512': 'x'}, {'fileName': 'T3-Code-1.AppImage'}, []):
+        for record in ({'fileName': '../../evil.AppImage', 'sha512': 'x'},
+                       {'fileName': 'T3-Code-1.AppImage', 'sha512': 'x'},
+                       {'fileName': 'T3-Code-Nightly-arm64.AppImage'},
+                       {'fileName': 'T3-Code-Nightly-arm64.AppImage', 'sha512': ''},
+                       {'fileName': 'T3-Code-Nightly-arm64.AppImage', 'sha512': '   '},
+                       {'fileName': 'T3-Code-Nightly-arm64.AppImage', 'sha512': 123},
+                       {'fileName': 'T3-Code-Nightly-x86_64.AppImage', 'sha512': 'x'},
+                       {'fileName': 'T3-Code-Nightly-foo.AppImage', 'sha512': 'x'},
+                       {'fileName': 'T3-Code-Beta-arm64.AppImage', 'sha512': 'x'},
+                       {'fileName': 123, 'sha512': 'x'},
+                       []):
             with self.subTest(record=record):
                 info.write_text(json.dumps(record))
                 _, warnings, _ = self.gate()
@@ -2236,12 +2647,15 @@ class T3GateTests(unittest.TestCase):
                 self.assertTrue(info.exists())
         target = self.root / 'elsewhere.AppImage'
         target.write_bytes(fake_appimage(CANDIDATE, smoke='crash'))
-        name = f'T3-Code-{CANDIDATE}-arm64.AppImage'
-        (self.pending / name).symlink_to(target)
-        info.write_text(json.dumps({'fileName': name, 'sha512': appimage_sha512(target.read_bytes())}))
-        _, warnings, _ = self.gate()
-        self.assertIn('is a symbolic link', warnings[0])
-        self.assertTrue(target.exists())
+        for name in (f'T3-Code-{CANDIDATE}-arm64.AppImage', 'T3-Code-Nightly-arm64.AppImage'):
+            with self.subTest(symlink=name):
+                link = self.pending / name
+                link.symlink_to(target)
+                info.write_text(json.dumps({'fileName': name, 'sha512': appimage_sha512(target.read_bytes())}))
+                _, warnings, _ = self.gate()
+                self.assertIn('is a symbolic link', warnings[0])
+                self.assertTrue(target.exists())
+                link.unlink()
 
     def test_nothing_staged_or_still_downloading_is_quiet(self):
         self.install(fake_appimage())
@@ -2274,12 +2688,22 @@ class T3GateTests(unittest.TestCase):
 
     def test_file_names_and_versions(self):
         version = updater.t3_appimage_version
+        is_nightly = updater.t3_is_nightly_appimage
         self.assertEqual(version(f'T3-Code-{CANDIDATE}-arm64.AppImage'), CANDIDATE)
+        self.assertEqual(version(f'T3-Code-Nightly-{CANDIDATE}-arm64.AppImage'), CANDIDATE)
         self.assertEqual(version('T3-Code-0.1.5.AppImage'), '0.1.5')
         self.assertEqual(version('T3-Code-0.1.5-arm64.AppImage'), '0.1.5')
-        for name in ('T3-Code-0.1.5-x86_64.AppImage', '../T3-Code-0.1.5.AppImage', 'T3-Code-.AppImage',
-                     'T3-Code-0.1.5-arm64.AppImage.zsync', None, 'T3-Code-0.1.5/x.AppImage'):
+        for name in ('T3-Code-Nightly-arm64.AppImage', 'T3-Code-Nightly-aarch64.AppImage',
+                     'T3-Code-Nightly.AppImage'):
             self.assertIsNone(version(name), name)
+            self.assertTrue(is_nightly(name), name)
+        for name in ('T3-Code-0.1.5-x86_64.AppImage', '../T3-Code-0.1.5.AppImage', 'T3-Code-.AppImage',
+                     'T3-Code-0.1.5-arm64.AppImage.zsync', None, 123, 'T3-Code-0.1.5/x.AppImage',
+                     'T3-Code-Nightly-x86_64.AppImage', 'T3-Code-Nightly-foo.AppImage',
+                     'T3-Code-nightly-arm64.AppImage', 'T3-Code-Other-arm64.AppImage',
+                     '../T3-Code-Nightly-arm64.AppImage', 'T3-Code-Nightly-arm64.AppImage.zsync'):
+            self.assertIsNone(version(name), name)
+            self.assertFalse(is_nightly(name), name)
 
     def test_nightly_versions_follow_omarchys_selection(self):
         self.releases = {CANDIDATE: b'', INSTALLED: b''}

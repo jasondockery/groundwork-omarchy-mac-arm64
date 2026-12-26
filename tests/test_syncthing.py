@@ -100,6 +100,11 @@ class FakeSyncthing:
         self.on_reset = None
         self.on_folder_post = None
         self.redirect_to = None
+        self.db_status = {}
+        self.db_completion = {}
+        self.connections = {}
+        self.localchanged = {}
+        self.db_files = {}
         self.writes = []
         self.requests = []
         fake = self
@@ -159,7 +164,28 @@ class FakeSyncthing:
         if path == '/rest/system/version':
             return 200, {'version': self.version}
         if path.startswith('/rest/db/status'):
-            return 200, {'state': 'idle'}
+            folder_id = gs.urllib.parse.parse_qs(gs.urllib.parse.urlsplit(path).query).get('folder', [''])[0]
+            if folder_id in self.db_status:
+                return 200, self.db_status[folder_id]
+            return 200, {'state': 'idle', 'needTotalItems': 0, 'pullErrors': 0, 'globalFiles': 0}
+        if path.startswith('/rest/db/completion'):
+            folder_id = gs.urllib.parse.parse_qs(gs.urllib.parse.urlsplit(path).query).get('folder', [''])[0]
+            return 200, dict({'completion': 100}, **self.db_completion.get(folder_id, {}))
+        if path == '/rest/system/connections':
+            return 200, {'connections': self.connections}
+        if path.startswith('/rest/db/localchanged'):
+            qs = gs.urllib.parse.parse_qs(gs.urllib.parse.urlsplit(path).query)
+            folder_id = qs.get('folder', [''])[0]
+            page = int(qs.get('page', ['1'])[0])
+            perpage = int(qs.get('perpage', ['65536'])[0])
+            items = self.localchanged.get(folder_id, [])
+            start = (page - 1) * perpage
+            return 200, {'page': page, 'perpage': perpage, 'files': items[start:start + perpage]}
+        if path.startswith('/rest/db/file'):
+            qs = gs.urllib.parse.parse_qs(gs.urllib.parse.urlsplit(path).query)
+            folder_id = qs.get('folder', [''])[0]
+            filename = qs.get('file', [''])[0]
+            return 200, self.db_files.get((folder_id, filename), {'global': {'name': ''}})
         if path == '/rest/system/status':
             listeners = self.status_override if self.status_override is not None else {
                 url: {'error': self.listener_errors.get(url)} for url in self.options['listenAddresses']}
@@ -197,6 +223,8 @@ class FakeSyncthing:
             return 200, None
         for kind, store, key in (('folders', self.folders, 'id'), ('devices', self.devices, 'deviceID')):
             base = '/rest/config/' + kind
+            if path == base and method == 'GET':
+                return 200, list(store.values())
             if path == base and method == 'POST':
                 if kind == 'folders' and self.on_folder_post:
                     self.on_folder_post(body)
@@ -246,7 +274,7 @@ class SyncthingCase(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
         os.environ.pop('STGUIADDRESS', None)
-        for target, value in (('GUI_ADDRESS', self.server.address), ('listening_on_gui', lambda: True)):
+        for target, value in (('GUI_ADDRESS', self.server.address), ('listening_on_gui', lambda: True), ('has_terminal', lambda: False)):
             patch.object(gs, target, value).start()
         original = gs.systemctl
         self.at_enable = None
@@ -851,6 +879,495 @@ class PairTests(SyncthingCase):
             for args in (['pair'], ['pair', 'add', '--name', 'x'], ['pair', 'add', '--device-id', PEER, '--device-id', PEER]):
                 self.assertEqual(gs.main(args), 64)
         self.assertEqual(self.server.requests, [])
+
+
+class ObsidianVaultTests(SyncthingCase):
+    """Contract tests for groundwork-obsidian (core/docs/syncthing.md, issue #115)."""
+
+    def make_vault(self, relative='Documents/Obsidian/Notes'):
+        vault = self.home / relative
+        (vault / '.obsidian').mkdir(parents=True, exist_ok=True)
+        (vault / 'welcome.md').write_text('secret note body must never be printed\n', encoding='utf-8')
+        return vault
+
+    def ready(self):
+        self.seed_config()
+        self.mark_active()
+        self.run_apply()
+        self.server.writes.clear()
+
+    def run_cli(self, *args):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = gs.main(list(args))
+        return code, out.getvalue(), err.getvalue()
+
+    def test_obsidian_vault_cli_saves_none_clear_and_validates_paths(self):
+        vault = self.make_vault()
+        code, out, err = self.run_cli('pair', 'obsidian-vault', str(vault))
+        self.assertEqual(code, 0, err)
+        self.assertEqual(gs.read_obsidian_vault(), str(vault))
+        state_file = gs.obsidian_state_path()
+        self.assertEqual(oct(state_file.stat().st_mode & 0o777), '0o600')
+        self.assertEqual(self.server.writes, [])
+
+        # --none and --clear
+        code, _, err = self.run_cli('pair', 'obsidian-vault', '--none')
+        self.assertEqual(code, 0, err)
+        self.assertEqual(gs.read_obsidian_vault(), 'none')
+        code, _, err = self.run_cli('pair', 'obsidian-vault', '--clear')
+        self.assertEqual(code, 0, err)
+        self.assertIsNone(gs.read_obsidian_vault())
+
+        # Invalid paths are rejected without saving or creating directories
+        outside = self.root / 'outside-vault'
+        (outside / '.obsidian').mkdir(parents=True)
+        shared_child = self.home / 'Shared' / 'Vault'
+        (shared_child / '.obsidian').mkdir(parents=True)
+        symlink_to_shared = self.home / 'Documents' / 'LinkShared'
+        symlink_to_shared.parent.mkdir(parents=True, exist_ok=True)
+        symlink_to_shared.symlink_to(shared_child)
+        icloud = self.home / 'Library' / 'Mobile Documents' / 'iCloud~md~obsidian' / 'Notes'
+        (icloud / '.obsidian').mkdir(parents=True)
+        symlink_to_icloud = self.home / 'Documents' / 'LinkICloud'
+        symlink_to_icloud.symlink_to(icloud)
+        no_obsidian = self.home / 'Documents' / 'PlainDir'
+        no_obsidian.mkdir(parents=True)
+        regular_file = self.home / 'Documents' / 'not-a-dir'
+        regular_file.write_text('x')
+        missing = self.home / 'Documents' / 'DoesNotExist'
+        other_folder = self.home / 'Projects'
+        (other_folder / 'SubVault' / '.obsidian').mkdir(parents=True)
+        self.ready()
+        self.server.folders['other-folder'] = {'id': 'other-folder', 'path': str(other_folder)}
+
+        bad_candidates = [
+            'relative/vault',
+            str(self.home),
+            str(outside),
+            str(self.home / 'Shared'),
+            str(shared_child),
+            str(symlink_to_shared),
+            str(icloud),
+            str(symlink_to_icloud),
+            str(no_obsidian),
+            str(regular_file),
+            str(missing),
+            str(other_folder / 'SubVault'),
+        ]
+        for candidate in bad_candidates:
+            with self.subTest(candidate=candidate):
+                with self.assertRaises(gs.SyncthingError):
+                    gs.pair_obsidian_vault([candidate])
+        self.assertIsNone(gs.read_obsidian_vault())
+        self.assertFalse(missing.exists())
+
+    def test_apply_never_adds_obsidian_but_repairs_stignore_and_versioning_only(self):
+        vault = self.make_vault()
+        gs.save_obsidian_vault(str(vault))
+        self.seed_config()
+        self.mark_active()
+        code, output = self.run_apply()
+        self.assertEqual(code, 0, output)
+        self.assertNotIn('groundwork-obsidian', self.server.folders)
+
+        # Existing groundwork-obsidian: apply repairs .stignore and versioning only
+        (vault / '.stignore').write_text('!keep.md\n/.obsidian/cache\ncustom-ignore\n', encoding='utf-8')
+        self.server.folders['groundwork-obsidian'] = {
+            'id': 'groundwork-obsidian',
+            'label': 'Obsidian',
+            'path': str(vault),
+            'type': 'receiveonly',
+            'paused': True,
+            'devices': [{'deviceID': ME}],
+            'versioning': {'type': '', 'params': {}},
+        }
+        self.server.writes.clear()
+        code, output = self.run_apply()
+        self.assertEqual(code, 0, output)
+        self.assertEqual(
+            (vault / '.stignore').read_text(encoding='utf-8').splitlines(),
+            ['/.obsidian/workspace.json', '/.obsidian/workspace-mobile.json', '/.obsidian/cache', '!keep.md', 'custom-ignore'],
+        )
+        folder_writes = [w for w in self.server.writes if 'groundwork-obsidian' in w[1]]
+        self.assertEqual(len(folder_writes), 1)
+        self.assertEqual(folder_writes[0][:2], ('PATCH', '/rest/config/folders/groundwork-obsidian'))
+        self.assertEqual(set(folder_writes[0][2]), {'versioning'})
+        self.assertEqual(self.server.folders['groundwork-obsidian']['type'], 'receiveonly')
+        self.assertTrue(self.server.folders['groundwork-obsidian']['paused'])
+
+        # Path mismatch stops apply without retargeting
+        self.server.folders['groundwork-obsidian']['path'] = str(self.home / 'OtherVault')
+        self.server.writes.clear()
+        with self.assertRaises(gs.SyncthingError) as caught:
+            gs.apply()
+        self.assertIn('OtherVault', str(caught.exception))
+        self.assertIn(str(vault), str(caught.exception))
+        self.assertEqual([w for w in self.server.writes if 'groundwork-obsidian' in w[1]], [])
+
+    def test_apply_skips_missing_vault_without_creating_it(self):
+        missing = self.home / 'Documents' / 'MissingVault'
+        gs.save_obsidian_vault(str(missing))
+        self.seed_config()
+        self.mark_active()
+        code, output = self.run_apply()
+        self.assertEqual(code, 0, output)
+        self.assertIn(str(missing), output)
+        self.assertFalse(missing.exists())
+        self.assertNotIn('groundwork-obsidian', self.server.folders)
+
+    def test_pair_add_writes_stignore_before_post_and_creates_receiveonly(self):
+        vault = self.make_vault()
+        gs.save_obsidian_vault(str(vault))
+        self.ready()
+        seen_stignore_at_post = []
+
+        def on_post(body):
+            if body['id'] == 'groundwork-obsidian':
+                stignore = vault / '.stignore'
+                seen_stignore_at_post.append(stignore.read_text(encoding='utf-8').splitlines() if stignore.exists() else None)
+
+        self.server.on_folder_post = on_post
+        code, out, err = self.run_cli('pair', 'add', '--device-id', PEER, '--name', 'mac', '--magicdns', 'mac.tailnet.example')
+        self.assertEqual(code, 0, err)
+        self.assertEqual(seen_stignore_at_post, [list(gs.OBSIDIAN_IGNORES)])
+        folder = self.server.folders['groundwork-obsidian']
+        self.assertEqual(folder['label'], 'Obsidian')
+        self.assertEqual(folder['path'], str(vault))
+        self.assertEqual(folder['type'], 'receiveonly')
+        self.assertEqual(folder['versioning']['type'], 'trashcan')
+        self.assertEqual(folder['versioning']['params'], {'cleanoutDays': '0'})
+        self.assertEqual([d['deviceID'] for d in folder['devices']], [ME, PEER])
+        self.assertIs(self.server.devices[PEER]['autoAcceptFolders'], False)
+        self.assertIs(self.server.devices[PEER]['introducer'], False)
+        self.assertIn('Obsidian', out)
+        self.assertIn('obsidian-promote', out)
+        self.assertNotIn(API_KEY, out + err)
+
+        # Second add with same peer writes nothing and preserves paused/type
+        folder['paused'] = True
+        self.server.writes.clear()
+        code, _, err = self.run_cli('pair', 'add', '--device-id', PEER, '--name', 'mac', '--magicdns', 'mac.tailnet.example')
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.server.writes, [])
+        self.assertTrue(folder['paused'])
+        self.assertEqual(folder['type'], 'receiveonly')
+
+        # Adding a second peer appends without changing type or paused
+        peer2 = 'PPPPPPP-QQQQQQQ-RRRRRRR-SSSSSSS-TTTTTTT-UUUUUUU-VVVVVVV-WWWWWWW'
+        code, _, err = self.run_cli('pair', 'add', '--device-id', peer2, '--name', 'laptop', '--magicdns', 'laptop.tailnet.example')
+        self.assertEqual(code, 0, err)
+        self.assertEqual([d['deviceID'] for d in self.server.folders['groundwork-obsidian']['devices']], [ME, PEER, peer2])
+        self.assertEqual(self.server.folders['groundwork-obsidian']['type'], 'receiveonly')
+        self.assertTrue(self.server.folders['groundwork-obsidian']['paused'])
+
+        # Path mismatch stops pairing without retargeting
+        self.server.folders['groundwork-obsidian']['path'] = str(self.home / 'MovedVault')
+        self.server.writes.clear()
+        with self.assertRaises(gs.SyncthingError) as caught:
+            gs.pair_add(PEER, 'mac', 'mac.tailnet.example')
+        self.assertIn('MovedVault', str(caught.exception))
+        self.assertEqual([w for w in self.server.writes if 'groundwork-obsidian' in w[1]], [])
+
+    def test_pair_add_skips_obsidian_when_unset_none_or_missing_and_continues(self):
+        self.ready()
+        # Unset without terminal
+        with patch.object(gs, 'has_terminal', return_value=False):
+            code, out, err = self.run_cli('pair', 'add', '--device-id', PEER, '--name', 'mac', '--magicdns', 'mac.tailnet.example')
+        self.assertEqual(code, 0, err)
+        self.assertIn('obsidian-vault', out)
+        self.assertIsNone(gs.read_obsidian_vault())
+        self.assertNotIn('groundwork-obsidian', self.server.folders)
+        self.assertIn('groundwork-shared', self.server.folders)
+
+        # Saved none
+        gs.save_obsidian_vault('none')
+        code, out, err = self.run_cli('pair', 'add', '--device-id', PEER, '--name', 'mac', '--magicdns', 'mac.tailnet.example')
+        self.assertEqual(code, 0, err)
+        self.assertNotIn('groundwork-obsidian', self.server.folders)
+
+        # Missing vault on disk: report-only skip, never creates, leaves existing folder alone
+        missing = self.home / 'Documents' / 'GoneVault'
+        gs.save_obsidian_vault(str(missing))
+        existing_folder = {'id': 'groundwork-obsidian', 'path': str(missing), 'type': 'receiveonly', 'devices': [{'deviceID': ME}]}
+        self.server.folders['groundwork-obsidian'] = dict(existing_folder)
+        self.server.writes.clear()
+        code, out, err = self.run_cli('pair', 'add', '--device-id', PEER, '--name', 'mac', '--magicdns', 'mac.tailnet.example')
+        self.assertEqual(code, 0, err)
+        self.assertIn(str(missing), out)
+        self.assertFalse(missing.exists())
+        self.assertEqual(self.server.folders['groundwork-obsidian'], existing_folder)
+
+    def test_pair_add_prompts_when_terminal_and_unset(self):
+        vault = self.make_vault()
+        self.ready()
+        with patch.object(gs, 'has_terminal', return_value=True), patch('builtins.input', return_value=str(vault)):
+            code, out, err = self.run_cli('pair', 'add', '--device-id', PEER, '--name', 'mac', '--magicdns', 'mac.tailnet.example')
+        self.assertEqual(code, 0, err)
+        self.assertEqual(gs.read_obsidian_vault(), str(vault))
+        self.assertEqual(self.server.folders['groundwork-obsidian']['type'], 'receiveonly')
+
+    def _setup_paired_obsidian(self, global_files=0):
+        vault = self.make_vault()
+        gs.save_obsidian_vault(str(vault))
+        self.ready()
+        self.run_cli('pair', 'add', '--device-id', PEER, '--name', 'mac', '--magicdns', 'mac.tailnet.example')
+        self.server.connections[PEER] = {'connected': True}
+        self.server.db_status['groundwork-obsidian'] = {
+            'state': 'idle', 'needTotalItems': 0, 'pullErrors': 0, 'globalFiles': global_files,
+        }
+        self.server.db_completion['groundwork-obsidian'] = {'completion': 100}
+        self.server.writes.clear()
+        return vault
+
+    def test_obsidian_promote_empty_or_local_only_deletions_promotes_without_prompt(self):
+        self._setup_paired_obsidian(global_files=5)
+        self.server.localchanged['groundwork-obsidian'] = [
+            {'name': 'local-gone.md', 'deleted': True},
+        ]
+        self.server.db_files[('groundwork-obsidian', 'local-gone.md')] = {'global': {'name': ''}}
+        with patch.object(gs, 'has_terminal', return_value=False):
+            code, out, err = self.run_cli('pair', 'obsidian-promote')
+        self.assertEqual(code, 0, err)
+        self.assertIn('0 new, 0 changed, 0 deleted', out)
+        self.assertNotIn('local-gone.md', out)
+        self.assertEqual(self.server.writes, [('PATCH', '/rest/config/folders/groundwork-obsidian', {'type': 'sendreceive'})])
+        self.assertFalse(any('/rest/db/revert' in path for _, path, _ in self.server.requests))
+
+        # Already sendreceive exits 0 and writes nothing
+        self.server.writes.clear()
+        code, out, err = self.run_cli('pair', 'obsidian-promote')
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.server.writes, [])
+
+    def test_obsidian_promote_paginates_classifies_and_requires_typed_yes(self):
+        self._setup_paired_obsidian(global_files=0)
+        peer2 = 'PPPPPPP-QQQQQQQ-RRRRRRR-SSSSSSS-TTTTTTT-UUUUUUU-VVVVVVV-WWWWWWW'
+        self.server.devices[peer2] = {'deviceID': peer2, 'name': 'sleeping-laptop'}
+        self.server.folders['groundwork-obsidian']['devices'].append({'deviceID': peer2})
+        self.server.connections[peer2] = {'connected': False}
+
+        self.server.localchanged['groundwork-obsidian'] = [
+            {'name': 'welcome.md', 'deleted': False},
+            {'name': 'edited.md', 'deleted': False},
+            {'name': 'removed.md', 'deleted': True},
+            {'name': 'local-only-del.md', 'deleted': True},
+        ]
+        self.server.db_files[('groundwork-obsidian', 'welcome.md')] = {'global': {'name': 'welcome.md', 'deleted': False, 'invalid': True}}
+        self.server.db_files[('groundwork-obsidian', 'edited.md')] = {'global': {'name': 'edited.md', 'deleted': False, 'invalid': False}}
+        self.server.db_files[('groundwork-obsidian', 'removed.md')] = {'global': {'name': 'removed.md', 'deleted': False, 'invalid': False}}
+        self.server.db_files[('groundwork-obsidian', 'local-only-del.md')] = {'global': {'name': 'local-only-del.md', 'deleted': True, 'invalid': False}}
+
+        with patch.object(gs, 'LOCALCHANGED_PERPAGE', 2):
+            # No terminal -> stays receiveonly
+            with patch.object(gs, 'has_terminal', return_value=False):
+                code, out, err = self.run_cli('pair', 'obsidian-promote')
+            self.assertEqual(code, 1)
+            self.assertIn('Not connected: sleeping-laptop', out)
+            self.assertIn('1 new, 1 changed, 1 deleted', out)
+            self.assertIn('welcome.md', out)
+            self.assertIn('edited.md', out)
+            self.assertIn('removed.md', out)
+            self.assertNotIn('local-only-del.md', out)
+            self.assertNotIn('secret note body', out)
+            self.assertIn('becomes the source', out)
+            self.assertEqual(self.server.folders['groundwork-obsidian']['type'], 'receiveonly')
+
+            # 'y' is NOT accepted; only typed 'yes' promotes
+            with patch.object(gs, 'has_terminal', return_value=True), patch('builtins.input', return_value='y'):
+                code, _, _ = self.run_cli('pair', 'obsidian-promote')
+            self.assertEqual(code, 1)
+            self.assertEqual(self.server.folders['groundwork-obsidian']['type'], 'receiveonly')
+
+            # globalFiles > 0 warns about merging two vaults, and typed 'yes' promotes
+            self.server.db_status['groundwork-obsidian']['globalFiles'] = 12
+            with patch.object(gs, 'has_terminal', return_value=True), patch('builtins.input', return_value='yes'):
+                code, out, err = self.run_cli('pair', 'obsidian-promote')
+            self.assertEqual(code, 0, err)
+            self.assertIn('merges two vaults', out)
+            self.assertEqual(self.server.folders['groundwork-obsidian']['type'], 'sendreceive')
+            self.assertEqual(self.server.writes, [('PATCH', '/rest/config/folders/groundwork-obsidian', {'type': 'sendreceive'})])
+
+    def test_obsidian_promote_blocks_on_incomplete_unidle_or_no_connected_peer(self):
+        self._setup_paired_obsidian()
+        self.server.db_completion['groundwork-obsidian'] = {'completion': 90}
+        with self.assertRaises(gs.SyncthingError):
+            gs.pair_obsidian_promote()
+        self.server.db_completion['groundwork-obsidian'] = {'completion': 100}
+
+        self.server.db_status['groundwork-obsidian']['state'] = 'scanning'
+        with self.assertRaises(gs.SyncthingError):
+            gs.pair_obsidian_promote()
+        self.server.db_status['groundwork-obsidian']['state'] = 'idle'
+
+        self.server.db_status['groundwork-obsidian']['pullErrors'] = 1
+        with self.assertRaises(gs.SyncthingError):
+            gs.pair_obsidian_promote()
+        self.server.db_status['groundwork-obsidian']['pullErrors'] = 0
+
+        # Missing or None needTotalItems / pullErrors must fail closed
+        for omitted in ('needTotalItems', 'pullErrors'):
+            with self.subTest(omitted=omitted):
+                saved_status = dict(self.server.db_status['groundwork-obsidian'])
+                del self.server.db_status['groundwork-obsidian'][omitted]
+                with self.assertRaises(gs.SyncthingError):
+                    gs.pair_obsidian_promote()
+                self.server.db_status['groundwork-obsidian'][omitted] = None
+                with self.assertRaises(gs.SyncthingError):
+                    gs.pair_obsidian_promote()
+                self.server.db_status['groundwork-obsidian'] = saved_status
+
+        self.server.connections[PEER] = {'connected': False}
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaises(gs.SyncthingError):
+            gs.pair_obsidian_promote()
+        self.assertIn('Not connected: mac', out.getvalue())
+        self.assertEqual(self.server.writes, [])
+
+    def test_status_and_doctor_report_obsidian_folder_state(self):
+        # Unset
+        problems, summary = gs.report(os.environ)
+        self.assertEqual(problems, [])
+        self.assertIn('not configured', summary)
+
+        # Disabled (none)
+        gs.save_obsidian_vault('none')
+        problems, summary = gs.report(os.environ)
+        self.assertEqual(problems, [])
+        self.assertIn('disabled (none)', summary)
+
+        # Missing vault -> problem
+        missing = self.home / 'Documents' / 'NoVault'
+        gs.save_obsidian_vault(str(missing))
+        problems, _ = gs.report(os.environ)
+        self.assertEqual(len(problems), 1)
+        self.assertIn(str(missing), problems[0])
+        code, out, _ = self.run_cli('pair', 'status')
+        self.assertEqual(code, 1)
+        self.assertIn(str(missing), out)
+
+        # Ready (valid vault, paired receiveonly, then promoted sendreceive)
+        vault = self._setup_paired_obsidian()
+        problems, summary = gs.report(os.environ)
+        self.assertEqual(problems, [])
+        self.assertIn('receiveonly', summary)
+        self.assertIn(str(vault), summary)
+        code, out, _ = self.run_cli('status')
+        self.assertEqual(code, 0)
+        self.assertIn('receiveonly', out)
+
+        self.server.folders['groundwork-obsidian']['type'] = 'sendreceive'
+        problems, summary = gs.report(os.environ)
+        self.assertEqual(problems, [])
+        self.assertIn('sendreceive', summary)
+
+        # Path mismatch -> problem
+        self.server.folders['groundwork-obsidian']['path'] = str(self.home / 'WrongVault')
+        problems, _ = gs.report(os.environ)
+        self.assertEqual(len(problems), 1)
+        self.assertIn('WrongVault', problems[0])
+
+    def test_report_fails_closed_when_active_service_api_or_config_unreadable(self):
+        vault = self.make_vault()
+        gs.save_obsidian_vault(str(vault))
+        self.seed_config()
+        self.mark_active()
+
+        # Case 1: Active service, GUI not listening on 127.0.0.1:8384
+        with patch.object(gs, 'listening_on_gui', return_value=False):
+            problems, summary = gs.report(os.environ)
+        self.assertEqual(summary, '')
+        self.assertEqual(len(problems), 1)
+        self.assertIn('not listening', problems[0])
+        self.assertNotIn(API_KEY, problems[0])
+
+        # Case 2: Active service, config.xml has wrong permissions (0644)
+        self.config.chmod(0o644)
+        problems, summary = gs.report(os.environ)
+        self.assertEqual(summary, '')
+        self.assertEqual(len(problems), 1)
+        self.assertIn('0600', problems[0])
+        self.assertNotIn(API_KEY, problems[0])
+        self.config.chmod(0o600)
+
+        # Case 3: Active service, REST API rejects key (403)
+        self.server.key = 'different-key'
+        problems, summary = gs.report(os.environ)
+        self.assertEqual(summary, '')
+        self.assertEqual(len(problems), 1)
+        self.assertIn('403', problems[0])
+        self.assertNotIn(API_KEY, problems[0])
+        self.assertNotIn('different-key', problems[0])
+        code, out, _ = self.run_cli('pair', 'status')
+        self.assertEqual(code, 1)
+        self.assertIn('403', out)
+        self.assertNotIn(API_KEY, out)
+
+    def test_doctor_main_includes_syncthing_section_and_handles_errors(self):
+        doctor_path = Path(__file__).resolve().parents[1] / 'scripts/groundwork-doctor.py'
+        doctor_spec = importlib.util.spec_from_file_location('groundwork_doctor_test', doctor_path)
+        doctor = importlib.util.module_from_spec(doctor_spec)
+        doctor_spec.loader.exec_module(doctor)
+
+        # Healthy state through groundwork-doctor.main()
+        gs.save_obsidian_vault('none')
+        env = dict(os.environ)
+        with patch.object(doctor, 'host_tool_problems', return_value=[]), \
+             patch.object(doctor, 'temp_storage', return_value=([], 'ok')), \
+             patch.object(doctor, 'antigravity_report', return_value=None), \
+             patch.object(doctor, 'rex_report', return_value=None), \
+             patch.object(doctor, 'remmina_report', return_value=([], 'ok')), \
+             patch.object(doctor, 't3_indexeddb_report', return_value=None), \
+             patch.object(doctor, 'git_credential_report', return_value=None), \
+             patch.object(doctor, 'storage_report', return_value=('', False)):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                status = doctor.main([], env)
+            self.assertEqual(status, 0, out.getvalue())
+            self.assertIn('Syncthing: ok (groundwork-obsidian: disabled (none))', out.getvalue())
+
+            brief_out = io.StringIO()
+            with contextlib.redirect_stdout(brief_out):
+                brief_status = doctor.main(['--brief'], env)
+            self.assertEqual((brief_status, brief_out.getvalue()), (0, ''))
+
+            # Problem state through groundwork-doctor.main() and --brief
+            missing = self.home / 'Documents' / 'DoctorMissingVault'
+            gs.save_obsidian_vault(str(missing))
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                status = doctor.main([], env)
+            self.assertEqual(status, 1, out.getvalue())
+            self.assertIn('Syncthing: 1 problem', out.getvalue())
+            self.assertIn(str(missing), out.getvalue())
+
+            brief_out = io.StringIO()
+            with contextlib.redirect_stdout(brief_out):
+                brief_status = doctor.main(['--brief'], env)
+            self.assertEqual(brief_status, 0)
+            self.assertIn(f'Syncthing: groundwork-obsidian skipped:', brief_out.getvalue())
+            self.assertIn(str(missing), brief_out.getvalue())
+
+            # SyncthingError / OSError from report() is caught cleanly
+            def boom(_env):
+                raise OSError('disk read failed')
+
+            real_exec = importlib.util.spec_from_file_location
+            def patched_spec(name, location, *a, **kw):
+                s = real_exec(name, location, *a, **kw)
+                orig_load = s.loader.exec_module
+                def load_and_break(mod):
+                    orig_load(mod)
+                    mod.report = boom
+                s.loader.exec_module = load_and_break
+                return s
+
+            with patch.object(doctor.importlib.util, 'spec_from_file_location', side_effect=patched_spec):
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    status = doctor.main([], env)
+            self.assertEqual(status, 1)
+            self.assertIn('The check could not run: disk read failed', out.getvalue())
 
 
 class SourceTests(unittest.TestCase):

@@ -20,6 +20,8 @@ git filter-repo -h | grep -- --sensitive-data-removal
 
 The runbook requires that flag. The helper runs the same check and reports a failure without failing setup. Distro packages can be older than 2.47 and lack the flag, so the help text decides, not the package name.
 
+Checked 2026-12-25 on the reference M1 mini: the system `git-filter-repo 2.47.0-3` package at `/usr/bin/git-filter-repo` lists `--sensitive-data-removal, --sdr` in `git filter-repo -h`, so it meets the bar without installing a per-user mise copy.
+
 ## Decline or remove it
 
 - `./install.sh --without-git-filter-repo` records the preference as off. It leaves an installed copy alone.

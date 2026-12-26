@@ -14,7 +14,7 @@ Shared rules for choosing a model, reading its license, judging hardware fit, an
 
 That installs three packages from the feeds Omarchy already configured:
 
-- `ollama` 0.35.0-1 and `ollama-vulkan` 0.35.0-1 from the Omarchy edge aarch64 database. The base package ships without Vulkan libraries. Both packages are required.
+- `ollama` 0.40.19-1 and `ollama-vulkan` 0.40.19-1 from the Omarchy edge aarch64 database (checked via `pacman -Si` on 2026-12-25; previously 0.35.0-1). The base package ships without Vulkan libraries. Both packages are required. Omarchy's menu (**Install → AI → CLI → Ollama**) now also selects `ollama-vulkan` on Apple Silicon (`omarchy-hw-aarch64-apple`).
 - `vulkan-tools`, for `vulkaninfo`, when that command is missing.
 
 It does not download a model, enable `ollama.service`, change Hyprland, or change provider logins. It refuses to continue when `/usr/share/vulkan/icd.d/` has no regular Asahi ICD. On this desktop that ICD belongs to `vulkan-aurora` (Honeykrisp). `vulkan-aurora` provides `vulkan-asahi` and conflicts with the Arch Linux ARM `vulkan-asahi` package, so this layer does not install a second Mesa.
@@ -80,7 +80,7 @@ A failure still writes the report with `result: failed`. That includes a timeout
 
 ## Update
 
-`omarchy update` (including the copy `update-all` already runs) is the package update. The Omarchy recipe currently sets `skip_build: true` and the published aarch64 build is 0.35.0-1. This layer does not compile a newer Ollama. After any change to `ollama`, `ollama-vulkan`, `vulkan-aurora`, or the kernel, run `preflight` and `run` again. Weights stay at the pinned file until you delete them.
+`omarchy update` (including the copy `update-all` already runs) is the package update. The published Omarchy edge aarch64 build is 0.40.19-1 (checked via `pacman -Si` on 2026-12-25). This layer does not compile Ollama. After any change to `ollama`, `ollama-vulkan`, `vulkan-aurora`, or the kernel, run `preflight` and `run` again. Weights stay at the pinned file until you delete them.
 
 ## Stop
 

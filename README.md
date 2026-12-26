@@ -22,9 +22,9 @@ less install.sh
 ./install.sh
 ```
 
-For an existing checkout, use `git status` and review local edits before updating it; do not clone over it or reset it. Public HTTPS clones need no GitHub login. For a private copy, use an authorized account or your chosen SSH host alias/key instead. The installer does not configure GitHub credentials. `./install.sh` checks out the pinned `core` submodule; a separate recursive clone is unnecessary.
+For an existing checkout, use `git status` and review local edits before updating it; do not clone over it or reset it. Public HTTPS clones need no GitHub login. For a private copy, use an authorized account or your chosen SSH host alias/key instead. Setup never logs into GitHub for you and never writes SSH-to-HTTPS `insteadOf` rewrites; when your mapped `gh` account is already logged in, it wires `core/git-credential/setup-github-https.sh` for owner-routed GitHub HTTPS credentials and installs the owner-routed `gh` wrapper at `~/.local/state/omarchy/agent-accounts/bin/gh` (the directory Omarchy places first on `PATH`, ahead of mise installs, mise shims, `~/.local/bin`, and `/usr/bin`, in both interactive shells and non-interactive/agent sessions), and skips cleanly without activating the owner helper when `gh` is missing or not logged in. `./install.sh` checks out the pinned `core` submodule; a separate recursive clone is unnecessary.
 
-The default installs T3 Code Nightly (through Omarchy's own installer), Herdr, Tailscale, keyd, Obsidian, Bitwarden (desktop and CLI), and FreeTube, starts `tailscaled` and keyd, applies the trackpad preferences, and makes Caps Lock Escape on tap and Control while held. Different existing input/keyd files are backed up. `--without-keyd` skips keyd setup. Omarchy continues to own the desktop shortcuts, tmux, shell, editor, and terminal configuration. T3 Code and agent providers still need your local authentication. Follow the [desktop apps guide](docs/apps.md) for Bitwarden sign-in, the local Obsidian vault, previous plugin choices, and free cross-platform sync. Existing notes are never moved automatically.
+The default installs T3 Code Nightly (through Omarchy's own installer), Herdr, Tailscale, keyd, Obsidian, Bitwarden (desktop and CLI), FreeTube, EasyEffects (with `lsp-plugins-lv2` for the equalizer), Antigravity (`agy` and the desktop app, through Omarchy's installer, without launching either), Rex (`rex` via Superlogical's Omarchy-aware installer, `rex server install`, `omarchy/little-arms`, and a default `~/.config/rex/init.lua` when absent), and Remmina (`remmina` and `libvncserver` for VNC), finishes Tailscale through Omarchy's helpers, starts keyd, applies the trackpad preferences, and makes Caps Lock Escape on tap and Control while held. Different existing input/keyd files are backed up. `--without-keyd` skips keyd setup. `--without-easyeffects` skips EasyEffects and leaves an existing install and user unit alone. `--without-tailscale` leaves an existing Tailscale install alone. `--without-antigravity` leaves an existing Antigravity install, T3 Code provider entry, and key binding alone. `--without-rex` leaves an existing Rex install, user service, and `~/.config/rex/init.lua` alone. EasyEffects starts with an empty pipeline, so sound stays uncolored until you add a preset. Omarchy continues to own the desktop shortcuts, tmux, shell, editor, and terminal configuration, except `Super+Shift+V` for Antigravity Desktop (one binding file and one line in `bindings.lua`) and `Super+F12` for toggling the Hyprland `passthrough` submap while controlling a remote Mac in Remmina (`passthrough.lua`, loaded from `input.lua`). T3 Code and agent providers still need your local authentication. Follow the [desktop apps guide](docs/apps.md) for Bitwarden sign-in, the local Obsidian vault, previous plugin choices, EasyEffects per-output presets, Antigravity sign-in, Rex usage, and free cross-platform sync. Existing notes are never moved automatically.
 
 WayVNC screen sharing is also configured automatically. It starts with the logged-in desktop and listens only on the current online Tailscale address. Show its generated password locally with `groundwork-screen-share password`, then connect from the Mac's Screen Sharing app using `vnc://MACHINE`. On that virtual keyboard, Command follows Omarchy's Super bindings and Option follows the Alt bindings. Follow [desktop-sharing setup](docs/remote-access.md#automatic-desktop-sharing) for the port grant, modifier check, acceptance, and recovery. `--without-screen-sharing` skips it without disabling an existing service. Tailscale sign-in and OS login remain local steps.
 
@@ -34,16 +34,18 @@ Local inference stays off unless you pass `--with-local-inference`. That install
 
 The commit identity guard from groundwork-core is on by default: user-level `commit-msg` and `pre-push` hooks that call the pinned script, Claude Code attribution set to empty where you have not set it, and an empty `~/.config/groundwork/commit-denylist` for names you keep local. The hooks switch on only in repositories with a remote under your own GitHub account (`includeIf`, git 2.36+), so work repositories are untouched; it writes nothing when you already set `core.hooksPath`, and each repository's own hooks keep running. Check it with `groundwork-commit-guard doctor`; turn it off with `groundwork-commit-guard off` (see [decision 0017](docs/decisions/0017-commit-identity-guard.md)).
 
-Setup and `update-all` also keep two host tools that scripts and test harnesses assume but Omarchy does not ship: `lsof` (`omarchy pkg add lsof`) and `shellcheck`. Arch Linux ARM and the Omarchy feed have no aarch64 `shellcheck`, so it comes from the AUR's `shellcheck-bin` (`omarchy pkg aur add shellcheck-bin`, upstream's static release); a `shellcheck` you already have is kept, and it is tried only when administrator permission is already granted for the run, so on its own it never prompts for a password or fails an update; a skip or AUR failure prints the install command and setup continues. `groundwork-doctor` checks the full list, `lsof`, `ps` with `-o lstart=`, `rg`, `jq`, `shellcheck`, `ssh`, and `git`, and prints the install command for each one that is missing; it exits 0 when all are present and changes nothing ([decision 0021](docs/decisions/0021-default-host-tools.md)).
+Setup and `update-all` also keep two host tools that scripts and test harnesses assume but Omarchy does not ship: `lsof` (`omarchy pkg add lsof`) and `shellcheck`. Arch Linux ARM and the Omarchy feed have no aarch64 `shellcheck`, so it comes from the AUR's `shellcheck-bin` (`omarchy pkg aur add shellcheck-bin`, upstream's static release); a `shellcheck` you already have is kept, and it is tried only when administrator permission is already granted for the run, so on its own it never prompts for a password or fails an update; on a skip or AUR failure, setup prints the install command and continues (`update-all` leaves the install command to the closing host-tools report unless `GROUNDWORK_SKIP_REPORTS` is set). `groundwork-doctor` checks the full list, `lsof`, `ps` with `-o lstart=`, `rg`, `jq`, `shellcheck`, `ssh`, and `git`, and prints the install command for each one that is missing; it exits 0 when all are present and changes nothing ([decision 0021](docs/decisions/0021-default-host-tools.md)).
 
 Setup and `update-all` put `/tmp` on disk: they mask `tmp.mount` once (`sudo systemctl mask tmp.mount`), so after the next reboot `/tmp` is a directory on the btrfs root instead of a RAM tmpfs capped at half of memory. The live `/tmp` is not touched, and nothing writes an `/etc/fstab` line; an existing `/tmp` line there is reported and left alone, and the mask is skipped. A custom `/etc/systemd/system/tmp.mount` unit file (from `systemctl edit --full`) is reported the same way, with `sudo systemctl revert tmp.mount` as the next step, and is not masked. An unreadable unit path is not treated as no unit: the mask is skipped and the error is reported. Upstream `systemd-tmpfiles` keeps ageing `/tmp` after 10 days. Optional scratch directories under `~/.cache` are named in `~/.config/groundwork/omarchy.json` as `"scratch_dirs": ["work-scratch"]` and created with mode 0700; one on tmpfs, in a git work tree, in `~/code`, or in a Syncthing folder is refused. `groundwork-doctor` reports `/tmp`'s backing, the mask, a pending reboot, the fstab conflict or a custom unit, tmpfiles ageing and its clean timer, and each scratch root. `--without-tmp-on-disk` turns it off ([decision 0022](docs/decisions/0022-tmp-on-disk.md)).
+
+Setup and `update-all` also keep TRIM through LUKS and a smaller locate index ([decision 0023](docs/decisions/0023-storage-defaults.md)). When `/` is the LUKS mapping `/dev/mapper/root`, discards stay on (`cryptsetup refresh --allow-discards --persistent root`) and `fstrim.timer` is enabled once those discards are on. The refresh reads a passphrase from the terminal. That passphrase is not the administrator password. Discard reveals which encrypted blocks are free. plocate keeps the distribution prunes and Omarchy's `/.snapshots` prune and `--prune-bind-mounts=no`, and also skips `node_modules`, `.turbo`, `.next`, `~/.t3/worktrees`, and `~/.local/share/pnpm`. A btrfs directory property cannot choose a zstd level, so the mount is not changed. On the reference machine that mount is `compress=zstd:1` (observed 2026-12-25; previously `compress=zstd:3`). `groundwork-doctor` reports the compress option it can read, and it changes nothing. A second run changes nothing that is already set.
 
 git-filter-repo stays off unless you pass `--with-git-filter-repo`. It installs per user with mise, needs no root, and is proven by `git filter-repo -h` listing `--sensitive-data-removal`. `--without-git-filter-repo` records a no. The procedure is the shared [history purge runbook](https://github.com/jasondockery/groundwork-core/blob/v0.8.1/docs/history-purge.md); this layer's install, proof, and removal are in [git-filter-repo](docs/git-filter-repo.md).
 
 Finish [Tailscale setup](docs/remote-access.md), including the tailnet policy review, interactive sign-in, and device approval. The local commands are:
 
 ```bash
-sudo tailscale up --timeout=5m
+sudo tailscale up --accept-routes --timeout=5m
 sudo tailscale set --ssh
 tailscale status
 ```
@@ -53,15 +55,16 @@ Only enable SSH after reviewing that guide and your effective tailnet policy. No
 ### First-run acceptance
 
 - `hyprctl configerrors` prints no errors. The installer reloads and checks a detected Hyprland session; from SSH or a console, finish that check on the desktop with `hyprctl reload` and `hyprctl configerrors`.
-- Trackpad traditional scrolling, tapping, two-finger right-click, and three-finger drag behave as expected. Cursor speed on a large display and browser page scrolling should feel usable; tune `input.sensitivity` and `input.touchpad.scroll_factor` with `hyprctl reload` if not.
+- Trackpad traditional scrolling, tapping, two-finger right-click, and three-finger drag behave as expected. A three-finger drag, including selecting text, stays on the current workspace. Four fingers left or right focus the previous or next workspace. Cursor speed on a large display and browser page scrolling should feel usable; tune `input.sensitivity` and `input.touchpad.scroll_factor` with `hyprctl reload` if not.
 - Tap Caps Lock to leave Neovim insert mode; hold Caps Lock with `L` to send `Ctrl+L`, and with Space to send the multiplexer prefix. Physical Escape and Control still work.
 - `systemctl is-active tailscaled keyd` reports both services active for the default setup. `tailscale status` shows the device connected after sign-in and approval. Use the separate keyd recovery instructions below if needed.
 - `Super+Space` opens the Omarchy menu; `Super+K` shows desktop bindings. Launch tmux with `Super+Alt+Return` and Herdr with `Super+Ctrl+Return`. In either, use `Ctrl+Space`, then `?` for live help, and practice the [same pane keys](docs/keybindings.md).
 - Open T3 Code from the app launcher (`Super+Space`, T3 Code). The first launch writes its `t3` command, `~/.t3/bin/t3`, which `~/.local/bin/t3` points at. Then `t3 --version` works in a new terminal. Authenticate a provider already installed on this machine and complete one small task in a disposable project. Installing the app does not authenticate Codex or Claude. `xdg-open t3code://` opens T3 Code, and the launcher shows one T3 Code entry.
 - Open Obsidian with `Super+Shift+O` and select the local vault printed by setup. A new vault has Vim mode enabled; existing settings are preserved. Verify your notes and the chosen sync path using the [apps guide](docs/apps.md).
-- Launch Bitwarden from the app menu and finish sign-in/MFA. Restart Chromium to load the registered official extension, approve/enable it if prompted in each profile, and test autofill. `bw --version` checks CLI availability; it does not prove vault sign-in. A new install uses Omarchy's `bitwarden` package when the feed has it and it passes setup's checks, and otherwise the user Flatpak. User Flatpak updates use `flatpak --user update` separately from Omarchy updates.
+- Launch Bitwarden from the app menu and finish sign-in/MFA. Restart Chromium to load the registered official extension, approve/enable it if prompted in each profile, and test autofill. `bw --version` checks CLI availability; it does not prove vault sign-in. A new install uses Omarchy's `bitwarden` package when the feed has it and it passes setup's checks. The user Flatpak is the fallback only when the feed has no `bitwarden` package. `update-all` updates that Flatpak only in that fallback case.
 - When setup installed Brave and its launch check passed, setup made it the default (it opens a Brave window with a throwaway profile for a few seconds to check), and `omarchy default browser` prints `brave`. Open one page, then `brave://policy`, and confirm the groundwork-core rows. Approve Bitwarden if Brave offers it. Open one web app with `omarchy-launch-webapp` and confirm it opens in Brave; a sign-in that exists only in Chromium stays in Chromium. Chromium itself stays installed. If Brave failed the page-size or launch check, Chromium remains the default and setup says so. See the [apps guide](docs/apps.md#brave).
 - Launch FreeTube from the app menu. It opens with upstream defaults. Subscriptions and history stay in `~/.var/app/io.freetubeapp.FreeTube/config/FreeTube`. See the [apps guide](docs/apps.md).
+- Launch Easy Effects from `Super+Space`. Playback should match the output device with no coloring until you add a plugin. Setup enables the user unit `groundwork-easyeffects.service` for the next desktop login and does not start it during apply. Do not also enable the in-app autostart. For a Bluetooth speaker, save a preset and bind it on the Autoload page. See the [apps guide](docs/apps.md#easyeffects).
 - From another approved computer in the same tailnet, run `ssh LOCAL_USER@MACHINE` using this machine's local login and MagicDNS name. Confirm the hostname and attach to tmux or Herdr. Test the reverse direction too using the destination's supported SSH setup.
 - From a Mac, connect to `vnc://MACHINE` with the generated local VNC password. Verify the screen and input, including after logout/login or reboot. Command+1 selects a workspace, and Option+1 selects a multiplexer window. Tailscale visibility alone does not prove a desktop server is running or permitted by policy.
 - If you passed `--with-blip`, finish on the desktop with the printed `blip-setup` command and the checks in [iMessage setup](docs/imessage.md). Send the first test message only to your own number.
@@ -79,7 +82,7 @@ update-all
 
 It checks this repo, runs the supported `omarchy update`, fast-forwards and
 applies your personal settings, updates listed Omarchy shell plugins, checks
-T3 Code's builds (below), and updates the installed Bitwarden and FreeTube user Flatpaks. `omarchy update`
+T3 Code's builds (below), updates the installed FreeTube user Flatpak, and updates a Bitwarden user Flatpak only when the feed has no `bitwarden` package. `omarchy update`
 does not update those plugin checkouts. When screen
 sharing's unit, helper, or WayVNC config changed and `WAYLAND_DISPLAY` is unset (SSH or cron),
 an inactive unit stays stopped and the restart record is cleared. When `WAYLAND_DISPLAY` is set,
@@ -161,9 +164,11 @@ and is skipped; it never changes the exit status. Each prints only what it finds
 - `scripts/groundwork-disk-report.py --brief`: free space on `/` under, or within
   5 GiB of, the 10 GiB Omarchy needs to update.
 - `scripts/groundwork-doctor.py --brief`: each missing host tool with the command
-  that installs it ([decision 0021](docs/decisions/0021-default-host-tools.md)),
-  and any `/tmp` or scratch-root problem with its next step
-  ([decision 0022](docs/decisions/0022-tmp-on-disk.md)).
+  that installs it, any `/tmp` or scratch-root problem with its next step, and
+  any storage default that is not set
+  ([decision 0021](docs/decisions/0021-default-host-tools.md),
+  [decision 0022](docs/decisions/0022-tmp-on-disk.md),
+  [decision 0023](docs/decisions/0023-storage-defaults.md)).
 
 When none of them finds anything, `update-all` prints one line saying so. Run a
 script without `--brief` for the full report. Set `GROUNDWORK_SKIP_REPORTS=1` to
@@ -177,14 +182,15 @@ An installed updater that cannot take over (one from before this hand-off) is
 left for the next run, and this run finishes with the code it started with.
 
 For only repository configuration, run `groundwork-update`. It preserves saved
-keyd, screen-sharing, Blip, and Obsidian vault choices and does not request routine
+keyd, screen-sharing, Blip, EasyEffects, and Obsidian vault choices and does not request routine
 system or app upgrades. It installs and retires listed shell plugins and leaves
 existing plugin checkouts at their current revisions. It can install a newly declared missing tool needed by
 the settings. Use `./install.sh` with explicit `--with-keyd`, `--without-keyd`,
 `--with-screen-sharing`, `--without-screen-sharing`, `--with-blip`,
 `--without-blip`, `--with-local-inference`, `--without-local-inference`,
 `--with-git-filter-repo`, `--without-git-filter-repo`, `--with-tmp-on-disk`,
-or `--without-tmp-on-disk` when changing those preferences. Skipping an existing feature
+`--without-tmp-on-disk`, `--with-easyeffects`, or `--without-easyeffects` when changing those
+preferences. Skipping an existing feature
 does not disable its service or remove Blip.
 
 When an app this layer manages was installed another way than Omarchy's own
@@ -197,11 +203,10 @@ that passed setup's checks the default browser
 
 Setup also pins `node = "26"` in `~/.config/mise/config.toml` when no mise
 config of yours sets Node, so Omarchy's `node = "latest"` does not move to the
-next major on its own, and installs it. An existing Node entry is kept. Agents
-that Claude, Codex or Grok start through mise's command wrappers still see the
-system Node first; see
-[decision 0016](docs/decisions/0016-pin-node-for-mise.md) for the cause and
-the workaround.
+next major on its own, and installs it. An existing Node entry is kept.
+Omarchy's `env-bootstrap` now puts `agent-accounts/bin` and mise shims ahead of
+`/usr/bin` without mise command wrappers; see
+[decision 0016](docs/decisions/0016-pin-node-for-mise.md).
 
 `./install.sh` in a terminal saves the other setup choices first,
 then asks `[y/N]` for up to five minutes and saves a no with them.
@@ -276,7 +281,7 @@ The install crosses the places in this table. Each step below names the one plac
 | Omarchy, new install | The installer has booted the new Omarchy desktop | `omarchy-channel-current`, `omarchy update`, then `./install.sh` |
 | Another computer | A Mac, Linux, or WSL machine that is not this Omarchy Mac | `groundwork-mac` bootstrap only |
 
-The chosen track is the newest [Omarchy Mac Installer](https://github.com/omacom/omarchy-mac-installer) prerelease plus its signed **edge** catalog. Apple Silicon has only an edge channel: `omarchy-channel-set` refuses `stable` on `aarch64-apple`, and the installer's stable and rc catalogs have no Mac release. The installer app runs in macOS and refuses an existing Omarchy; Remove Omarchy first, which wipes the Linux install. [PR #46](https://github.com/omacom/omarchy-mac-installer/pull/46) (reinstall over an existing install) is still open. `./install.sh` in this repo runs later, on the new Omarchy desktop. `groundwork-mac` runs on another computer. After first boot, check the channel with `omarchy-channel-current`; do not run `omarchy-channel-set edge`.
+The chosen track is the newest [Omarchy Mac Installer](https://github.com/omacom/omarchy-mac-installer) prerelease plus its signed **edge** catalog. Omarchy 4.5 (released 2026-11-05 UTC) has rc and stable on `aarch64-apple`: rc came first, and [omacom/omarchy#17498](https://github.com/omacom/omarchy/pull/17498) (merged 2026-11-04) added stable. The installer publishes `catalog-rc` (2026-11-02) and `catalog-stable` (2026-11-05). The default is still edge and Macs are not moved. The PR warned that stable had no Mac kernel or boot packages until rc → stable ran; by 2026-11-17 the stable feed has `linux-aurora`, `m1n1-aurora`, `omarchy-mac` and `omarchy-mac-boot`, and the stable catalog selects a 4.5.0 Mac image. This layer stays on edge until Jason chooses to move ([decision 0002](docs/decisions/0002-edge-via-omarchy-mac-installer.md)). The installer app runs in macOS and refuses an existing Omarchy; Remove Omarchy first, which wipes the Linux install. [PR #46](https://github.com/omacom/omarchy-mac-installer/pull/46) (reinstall over an existing install) is still open. `./install.sh` in this repo runs later, on the new Omarchy desktop. `groundwork-mac` runs on another computer. After first boot, check the channel with `omarchy-channel-current`; do not run `omarchy-channel-set edge`.
 
 ## Run on: Omarchy, current install
 
@@ -305,13 +310,14 @@ defaults delete com.omarchy.mx.installer 2>/dev/null
 
 The Application Support directory can contain the image that preview downloaded. Copy it elsewhere before removing it if you still need it. Skip the whole block when that preview app is not installed.
 
-Still in macOS, download the newest installer prerelease from the upstream [installer releases](https://github.com/omacom/omarchy-mac-installer/releases). In Terminal.app, run `shasum -a 256` on the downloaded DMG and match it to the checksum published on that release. Open the DMG and launch the app. In the app, choose the signed **edge** catalog and confirm it enables this Mac (`apple,j274` for the reference M1 Mac mini). If Omarchy is already installed, the app refuses to continue until you Remove Omarchy, which wipes that Linux install. Read the partition plan in the app before you confirm it. New images ship `linux-aurora` (Limine), not `linux-asahi` or GRUB.
+Still in macOS, download the newest installer prerelease from the upstream [installer releases](https://github.com/omacom/omarchy-mac-installer/releases). In Terminal.app, run `shasum -a 256` on the downloaded DMG and match it to the checksum published on that release. Open the DMG and launch the app. From installer 2.3.14 the app opens on the stable channel, so choose **edge** in the Release channel menu. Then confirm the signed catalog enables this Mac (`apple,j274` for the reference M1 Mac mini). If Omarchy is already installed, the app refuses to continue until you Remove Omarchy, which wipes that Linux install. Read the partition plan in the app before you confirm it. New images ship `linux-aurora` (Limine), not `linux-asahi` or GRUB.
 
 The signed catalog picks the image. A later install uses the catalog's current selection, not a dated pin.
 
 The reference M1 Mac mini is `apple,j274`. It migrated on 2026-10-17 with installer **2.2.0** and image `omarchy-mac-edge-2026.10.14-79f8e36b977f`. Those are what this machine installed, not a pin for later installs. The catalog's latest observed requirements and selected image are recorded in [status](docs/status.md). These are pre-release artifacts.
 
 - Installer **2.2.0**, used on the mini: [installer release](https://github.com/omacom/omarchy-mac-installer/releases/tag/v2.2.0). DMG SHA-256: `749f94d729ae8f65629f7b0a51beab9c519af983d203a60134fd6562c979447b`.
+- Installer **2.4.2**, the newest observed on 2026-12-25 and the catalog's `latestVersion` (it is a GitHub pre-release, published 2026-12-14): [installer release](https://github.com/omacom/omarchy-mac-installer/releases/tag/v2.4.2). DMG SHA-256: `266721113ecb86dad7fa2e4109f788352b2518148c1441d7a9eb3e8533390248`. Check the digest on the release page before you open the DMG.
 - Signed rolling edge catalog: [catalog-edge](https://github.com/omacom/omarchy-mac-installer/releases/tag/catalog-edge).
 - Image the mini installed: [10.14 image](https://github.com/omacom/omarchy-mac-installer/releases/tag/omarchy-mac-edge-2026.10.14-79f8e36b977f). Image SHA-256: `2e7ef7e14e81ca62d6761c7a70db96d9d2e86ff07b6166530b5164c260406584`.
 
@@ -323,14 +329,14 @@ Stay here only when the installer app reboots the Mac into Apple's recovery scre
 
 You are here when the new desktop is up. Check Wi-Fi, the keyboard, and the trackpad. Check that **Super+Space** opens the Omarchy menu and that **Super+K** works. On this installer path the Qt 6.12 palette fix is [omarchy#14553](https://github.com/omacom/omarchy/pull/14553) in `quattro`. [omarchy-mac#707](https://github.com/omacom/omarchy-mac/issues/707) and [PR #710](https://github.com/omacom/omarchy-mac/pull/710) cover only the omarchy-mac `quattro` path. Keep the backup until those shortcuts and your files are usable.
 
-Confirm the update channel is `edge`. Apple Silicon has no other channel. In an Omarchy terminal:
+Confirm the update channel is `edge`. Apple Silicon now offers rc and stable too, but this layer stays on edge. In an Omarchy terminal:
 
 ```bash
 omarchy-channel-current
 omarchy update
 ```
 
-`omarchy-channel-current` should print `edge`. Do not run `omarchy-channel-set`. Reboot if `omarchy update` asks. Later system updates stay on this desktop and use `omarchy update`, which applies the `aarch64-apple` edge pacman config (`[omarchy]` at `https://pkgs.omarchy.org/edge/$arch`, then `[asahi-alarm]`, then Arch Linux ARM). A bare `pacman -Syu` skips that policy.
+`omarchy-channel-current` should print `edge`. Do not run `omarchy-channel-set`. Reboot if `omarchy update` asks. Later system updates stay on this desktop and use `omarchy update`, which applies the `aarch64-apple` edge pacman config (`[omarchy]` at `https://pkgs.omarchy.org/edge/$arch`, then Arch Linux ARM `[core]`, `[extra]`, `[alarm]`, and `[aur]`). A bare `pacman -Syu` skips that policy.
 
 Personal settings come from this repo, in an Omarchy terminal, after the base system is up. `./install.sh` checks out the pinned `core` submodule, so a separate recursive clone is unnecessary:
 
@@ -341,13 +347,13 @@ omarchy pkg add stow
 ./install.sh
 ```
 
-`./install.sh` links the trackpad override, reloads and checks a detected Hyprland session, installs Herdr, Tailscale, keyd, Obsidian, Bitwarden, and FreeTube, enables the Tailscale and keyd services, and installs T3 Code Nightly with `omarchy-install-ai-t3-code`. It seeds Vim mode only for an Obsidian vault without app settings. Caps Lock sends Escape when tapped and Control while held by default, matching the Karabiner habit on macOS. Reboot or log out if it asks, then complete the first-run acceptance above. Use `--without-keyd` to skip keyboard remapping.
+`./install.sh` links the trackpad override, reloads and checks a detected Hyprland session, installs Herdr, Tailscale, keyd, Obsidian, Bitwarden, FreeTube, and EasyEffects, finishes Tailscale through Omarchy's helpers, enables keyd, and installs T3 Code Nightly with `omarchy-install-ai-t3-code`. It seeds Vim mode only for an Obsidian vault without app settings. Caps Lock sends Escape when tapped and Control while held by default, matching the Karabiner habit on macOS. Reboot or log out if it asks, then complete the first-run acceptance above. Use `--without-keyd` to skip keyboard remapping. Use `--without-easyeffects` to skip the equalizer.
 
 Still in an Omarchy terminal, complete the [private remote-access setup](docs/remote-access.md). This repo stores neither tailnet credentials nor your GitHub SSH key.
 
 Open T3 Code from the app launcher; after its first launch, `t3` also starts it from a terminal. Sign in to at least one provider, such as Codex or Claude, in T3 Code before starting an agent. Herdr opens with Omarchy's `Super+Ctrl+Return` shortcut and from a terminal.
 
-The installer is a one-time OS install. Ongoing fixes come from `omarchy update` on the edge channel. Before a later reinstall, read the upstream installer releases again. The signed edge catalog may select a newer image, and an existing install still has to be removed first.
+The installer is a one-time OS install. Ongoing fixes come from `omarchy update` on the edge channel (the `quattro` branch, ahead of the 4.5 release). Before a later reinstall, read the upstream installer releases again. The signed edge catalog may select a newer image, and an existing install still has to be removed first.
 
 This README records what the reference M1 Mac mini installed on 2026-10-17; the latest observed catalog selection is in [status](docs/status.md). File desktop, shell, binding, and shared-helper bugs on [omacom/omarchy](https://github.com/omacom/omarchy). File Apple Silicon package bugs, including the Mac's hardware services and boot chain, on [omacom/omarchy-mac-pkgs](https://github.com/omacom/omarchy-mac-pkgs). File package recipes, signing, and publication on [omacom/omarchy-pkgs](https://github.com/omacom/omarchy-pkgs). File installer or image bugs on [omacom/omarchy-mac-installer](https://github.com/omacom/omarchy-mac-installer). Send a hardware qualification report to [omarchy-m-testing.org](https://omarchy-m-testing.org). [omacom/omarchy-mac](https://github.com/omacom/omarchy-mac) is the legacy fork and is not where new package or hardware bugs go; reports already filed there stay there.
 
@@ -367,7 +373,8 @@ Omarchy keeps its own desktop, tmux file, shell, and Super keybindings. Practice
 
 | Path | Why it is not already in Omarchy |
 |---|---|
-| `packages/hypr/.config/hypr/input.lua` | Trackpad choices that differ from Omarchy's defaults: tap-to-click, three-finger drag, faster pointer, slower page scrolling |
+| `packages/hypr/.config/hypr/input.lua` | Trackpad choices that differ from Omarchy's defaults: tap-to-click, three-finger drag, faster pointer, slower page scrolling, and four-finger left and right to focus the previous and next workspace; also loads `hypr.passthrough` |
+| `packages/hypr/.config/hypr/passthrough.lua` | `Super+F12` Hyprland `passthrough` submap toggle so local `Super` shortcuts do not intercept Mac Command chords while Remmina is focused (issue #173) |
 | `keyd/default.conf` | Default Caps Lock behavior: tap = Escape, hold = Control, via keyd |
 | `packages.txt` | Optional aarch64 packages that are not part of the Omarchy install |
 | `git/config.local.example` | Placeholder for a name and email. Not applied |
@@ -378,8 +385,12 @@ Omarchy keeps its own desktop, tmux file, shell, and Super keybindings. Practice
 | `scripts/omarchy-feed-watch.py` | Reports apps this layer installs itself that Omarchy now provides, and offers the move (`report`, `--json`, `--brief`, `dismiss <app>`). Read-only and offline unless `--online` is passed. `update-all` runs `report --brief` |
 | `omarchy-feed-watch.json` | The apps that report checks, each with Groundwork's method, Omarchy's candidates, and the dated evidence for keeping the self-install |
 | `scripts/groundwork-syncthing.py` | Syncthing as a user service on the tailnet, the `~/Shared` and FreeTube folders, and `groundwork syncthing-pair` |
-| `scripts/groundwork-doctor.py` | Read-only host-tools check, installed as `groundwork-doctor`: each missing tool with its install command, exit 1 until all are present. `update-all` runs `--brief` ([decision 0021](docs/decisions/0021-default-host-tools.md)) |
+| `scripts/groundwork-doctor.py` | Read-only host-tools check, installed as `groundwork-doctor`: each missing tool with its install command, exit 1 until all are present. Also checks `/tmp` on disk, TRIM through LUKS, the plocate drop-in, and owner-routed GitHub HTTPS credentials (plus the `gh` wrapper on `PATH`) via `core/git-credential/check-github-https.sh`, and records that a directory zstd level is not applied. `update-all` runs `--brief` ([decision 0021](docs/decisions/0021-default-host-tools.md), [decision 0022](docs/decisions/0022-tmp-on-disk.md), [decision 0023](docs/decisions/0023-storage-defaults.md)) |
+| `scripts/groundwork-git-credential.py` | Wires `core/git-credential/setup-github-https.sh --install-gh-wrapper ~/.local/state/omarchy/agent-accounts/bin` into setup/apply for logged-in `gh` accounts (installed in `agent-accounts/bin` so it precedes Omarchy's mise installs and shims as well as `~/.local/bin` and `/usr/bin`; skips unlogged-in accounts cleanly without leaving the owner helper active or writing `insteadOf` rewrites, and never overwrites a non-Groundwork `gh`) and wires `core/git-credential/check-github-https.sh --root ~/code --root ~/worktrees` plus the `gh` wrapper PATH check into `groundwork-doctor` (issues #187, #191) |
 | `scripts/groundwork-tmp.py` | `/tmp` on disk and scratch roots: reads `/etc/fstab`, a custom `tmp.mount` unit or an unreadable unit path (`tmp-unit`, which makes setup skip the mask), and `/tmp`'s mount, creates the `scratch_dirs` roots, and holds the doctor's temp-storage check. Setup masks `tmp.mount` itself ([decision 0022](docs/decisions/0022-tmp-on-disk.md)) |
+| `scripts/groundwork-storage.py` | Applies TRIM through LUKS and the plocate prune drop-in on setup and update. Idempotent. Refuses a real machine unless `GROUNDWORK_STORAGE_APPLY=1`, which the apply script sets ([decision 0023](docs/decisions/0023-storage-defaults.md)) |
+| `config/plocate-updatedb.service.d.conf` | The only plocate override: extra prune names and paths, each with a one-line reason. `@HOME@` becomes the setup account's home when it is installed |
+| `config/groundwork-easyeffects.service` | User unit so EasyEffects joins the PipeWire graph at the next desktop login. Setup enables it and does not start it. Skip with `--without-easyeffects`. No EasyEffects pipeline or preset is written ([decision 0024](docs/decisions/0024-easyeffects-equalizer.md)) |
 | `scripts/groundwork-path-shadow.py` | Read-only report of PATH entries that shadow a managed command (pacman or Omarchy package, mise, Groundwork-installed `t3`), with the shell file that sets the winning entry. Run it from the checkout; `--json`, `--brief`, and `--strict` are available. `update-all` runs `--brief`, and setup's `t3` check prints its report when another `t3` wins. It never deletes or edits anything. |
 
 ## Syncthing shared folders
@@ -391,7 +402,7 @@ groundwork syncthing-pair show
 groundwork syncthing-pair add --device-id DEVICE_ID --name NAME --magicdns MAGICDNS
 ```
 
-If Tailscale is not signed in yet, setup says Syncthing is waiting; rerun `groundwork-update` after `sudo tailscale up`. Until then `groundwork-update` and `update-all` finish with a warning and exit 1. The contract is in [groundwork-core](https://github.com/jasondockery/groundwork-core/blob/main/docs/syncthing.md); the choices here and what is not done yet are in `docs/decisions/0013-syncthing-shared-folders.md`.
+If Tailscale is not signed in yet, setup says Syncthing is waiting; rerun `groundwork-update` after `sudo tailscale up --accept-routes --timeout=5m`. Until then `groundwork-update` and `update-all` finish with a warning and exit 1. The contract is in [groundwork-core](https://github.com/jasondockery/groundwork-core/blob/main/docs/syncthing.md); the choices here and what is not done yet are in `docs/decisions/0013-syncthing-shared-folders.md`.
 
 ## Learn Omarchy's defaults
 
@@ -419,7 +430,7 @@ If `~/.config/hypr/mouse.lua` or `~/.config/hypr/omacontrol.lua` sets `touchpad.
 Omarchy already ships these, or owning them would freeze a file that `omarchy update` is supposed to change. Account material stays on the machine.
 
 - Stock Hyprland files: `bindings.lua`, `autostart.lua`, `monitors.lua`, `looknfeel.lua`, `hyprland.lua`
-- `~/.config/git/config` aliases, pull rebase, and diff defaults
+- `~/.config/git/config` aliases, pull rebase, and diff defaults. The one exception is `grep.threads` set to 4 through a Groundwork-owned git include: agents run many git grep searches, and upstream starts one worker per core ([decision 0001](docs/decisions/0001-do-not-apply-groundwork-on-omarchy.md)).
 - Bash aliases for `eza`, `bat`, `starship`, `zoxide`, and `fzf`
 - `~/.config/tmux/tmux.conf` (Omarchy's built-in config stays active)
 - zsh as the login shell, and Linuxbrew
@@ -438,7 +449,7 @@ omarchy pkg add stow
 ./install.sh
 ```
 
-That links the trackpad override, installs Herdr, Tailscale, keyd, Obsidian, Bitwarden, and FreeTube, enables `tailscaled` and `keyd`, and installs the T3 Code app through Omarchy's installer. Pass `--with-blip` only when you want the iMessage client; the default leaves it off. Pass `--with-local-inference` only when you want the Ollama packages; the default leaves them off and downloads no model. See [local inference](docs/local-inference.md). If `~/.config/hypr/input.lua` already exists, the script moves it to `input.lua.bak-omarchy-groundwork`, preserving numbered predecessors if necessary, and then links the copy from this repo. It does not configure Git/SSH accounts. Complete the [Tailscale setup](docs/remote-access.md) and [desktop apps setup](docs/apps.md) after install.
+That links the trackpad override, installs Herdr, Tailscale, keyd, Obsidian, Bitwarden, FreeTube, EasyEffects, and Antigravity, finishes Tailscale through Omarchy's helpers, enables `keyd`, and installs the T3 Code app through Omarchy's installer. Pass `--with-blip` only when you want the iMessage client; the default leaves it off. Pass `--with-local-inference` only when you want the Ollama packages; the default leaves them off and downloads no model. See [local inference](docs/local-inference.md). Pass `--without-easyeffects` to skip the equalizer; the default installs it with an empty pipeline. Pass `--without-tailscale` to leave Tailscale alone; the default finishes Omarchy's service setup and leaves sign-in for you. Pass `--without-antigravity` to leave Antigravity alone; the default installs `agy` and the desktop app and pins T3 Code's Antigravity provider. Sign in from T3 Code after install. See [Antigravity](docs/apps.md#antigravity). If `~/.config/hypr/input.lua` already exists and differs from this repo's file, the script moves it to `input.lua.bak-omarchy-groundwork`, preserving numbered predecessors if necessary, and then links the copy from this repo. A file that already matches is linked without a backup. It does not configure Git/SSH accounts. Complete the [Tailscale setup](docs/remote-access.md) and [desktop apps setup](docs/apps.md) after install.
 
 ### Caps Lock: Escape on tap, Control while held
 
@@ -488,6 +499,6 @@ For a macOS machine, Groundwork recommends Colima plus the Docker CLI. The singl
 
 ## Coding agents and desktop apps
 
-Setup preserves existing Codex, Claude Code, Grok Build, and OpenCode commands. A missing provider is installed through Omarchy’s declared mise tool, with a five-minute deadline; setup verifies that the command becomes available and stops on failure. Omarchy continues to own provider versions, updates, shortcuts, and default-agent selection. It also owns multiple subscriptions (Omarchy 4.5 and later; if the command is missing, update Omarchy first): add a second Claude or Codex account with `omarchy agent account add claude Work` (or `codex`), switch with `omarchy agent account use work`, and list accounts with `omarchy agent account list`. This layer adds no account aliases or separate config folders. Run `omarchy update` through its supported workflow before setup to get current upstream declarations. When `cursor` is missing, setup runs Omarchy’s `omarchy-install-cursor` on older Omarchy Mac builds, which may open Cursor once. Current Omarchy has no such command, so setup adds the `cursor-bin` package that Omarchy’s Install menu uses, without launching it. An existing `cursor` command is not replaced and is not launched again. If `~/.config/Cursor/argv.json` has no `password-store`, setup adds `gnome-libsecret` and preserves every other key; a password store that is already set is left as written. No migration is offered for an existing Cursor: on current Omarchy the `cursor-bin` package is Omarchy's own method. A `cursor` that no package owns gets a one-line notice with manual steps in the [apps guide](docs/apps.md#cursor). Sign-in stays local.
+Setup preserves existing Codex, Claude Code, Grok Build, and OpenCode commands (including Omarchy's agent-account dispatchers when their underlying binary is present). A missing provider is installed through Omarchy’s `omarchy-install-ai-cli` (falling back to `omarchy pkg add` for `claude-code`, `openai-codex`, `opencode`, and `grok-cli` when that command is absent); during routine updates it is tried only when administrator permission is already active for the run. Because each provider CLI is optional, a skip or install failure prints the Omarchy install command and setup continues. Omarchy continues to own provider versions, updates, shortcuts, and default-agent selection. It also owns multiple subscriptions (Omarchy 4.5 and later; if the command is missing, update Omarchy first): add a second Claude or Codex account with `omarchy agent account add claude Work` (or `codex`), switch with `omarchy agent account use work`, and list accounts with `omarchy agent account list`. This layer adds no account aliases or separate config folders. Run `omarchy update` through its supported workflow before setup to get current upstream packages and installers. When `cursor` is missing, setup runs Omarchy’s `omarchy-install-cursor` on older Omarchy Mac builds, which may open Cursor once. Current Omarchy has no such command, so setup adds the `cursor-bin` package that Omarchy’s Install menu uses, without launching it. An existing `cursor` command is not replaced and is not launched again. If `~/.config/Cursor/argv.json` has no `password-store`, setup adds `gnome-libsecret` and preserves every other key; a password store that is already set is left as written. No migration is offered for an existing Cursor: on current Omarchy the `cursor-bin` package is Omarchy's own method. A `cursor` that no package owns gets a one-line notice with manual steps in the [apps guide](docs/apps.md#cursor). Sign-in stays local.
 
 ChatGPT and Claude have no official native Linux desktop app in this setup. Use their web apps on Omarchy; this repo does not install unofficial replacements. Tailscale remains a required native package and service, with interactive tailnet enrollment. Authentication and live desktop acceptance are separate from package fixtures.

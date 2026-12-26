@@ -303,6 +303,117 @@ class ReportTests(FeedWatchFixture):
         self.assertNotIn('T3', result.stdout)
 
 
+class BitwardenProbeTests(FeedWatchFixture):
+    def setUp(self):
+        super().setUp()
+        self.table = TABLE
+        write_db(self.sync / 'omarchy.db', {'bitwarden': '2026.10.4-1'})
+
+    def own_bitwarden(self):
+        executable(self.bin / 'bitwarden-desktop')
+        command = str(self.bin / 'bitwarden-desktop')
+        executable(self.bin / 'pacman',
+                   '#!/bin/sh\n[ "$1" = -Qoq ] || exit 9\n'
+                   f'[ "$2" = {command!r} ] || exit 1\n'
+                   'echo bitwarden\n')
+
+    def test_native_package_is_not_offered_when_the_flatpak_dir_remains(self):
+        self.own_bitwarden()
+        self.install_flatpak('com.bitwarden.desktop')
+        result = self.run_watch('report', '--brief')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn('Bitwarden', result.stdout)
+        self.assertNotIn('bitwarden-desktop', result.stdout)
+        apps, _ = self.report()
+        self.assertTrue(apps['bitwarden-desktop']['aligned'])
+        self.assertIsNone(apps['bitwarden-desktop']['offer'])
+
+    def test_unowned_bitwarden_desktop_wrapper_still_offers_the_flatpak(self):
+        executable(self.bin / 'bitwarden-desktop')
+        executable(self.bin / 'pacman',
+                   '#!/bin/sh\n[ "$1" = -Qoq ] || exit 9\n'
+                   'echo "error: No package owns $2" >&2\nexit 1\n')
+        self.install_flatpak('com.bitwarden.desktop')
+        result = self.run_watch('report', '--brief')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('Bitwarden desktop (bitwarden-desktop)', result.stdout)
+        apps, _ = self.report()
+        self.assertFalse(apps['bitwarden-desktop']['aligned'])
+        self.assertIsNotNone(apps['bitwarden-desktop']['offer'])
+
+    def test_user_flatpak_is_still_offered_until_the_package_owns_the_command(self):
+        self.install_flatpak('com.bitwarden.desktop')
+        result = self.run_watch('report', '--brief')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('Bitwarden desktop (bitwarden-desktop)', result.stdout)
+        self.assertIn('Groundwork no longer needs its own install', result.stdout)
+
+
+class ShellcheckProbeTests(FeedWatchFixture):
+    def setUp(self):
+        super().setUp()
+        self.table = TABLE
+        write_db(self.sync / 'omarchy.db', {'shellcheck': '0.11.0-1'})
+
+    def fake_pacman(self, qoq_body, q_body):
+        executable(self.bin / 'pacman',
+                   '#!/bin/sh\n'
+                   'case "$1" in\n'
+                   f'  -Qoq) {qoq_body} ;;\n'
+                   f'  -Q) {q_body} ;;\n'
+                   '  *) exit 9 ;;\n'
+                   'esac\n')
+
+    def test_shellcheck_owned_by_repo_package_is_aligned_and_quiet(self):
+        executable(self.bin / 'shellcheck')
+        self.fake_pacman('echo shellcheck', 'echo "error: package \'$2\' was not found" >&2; exit 1')
+        apps, _ = self.report()
+        self.assertTrue(apps['shellcheck']['aligned'])
+        self.assertIsNone(apps['shellcheck']['offer'])
+        self.assertNotIn('shellcheck', self.run_watch('report', '--brief').stdout)
+
+    def test_shellcheck_owned_by_aur_package_gets_the_move_offer(self):
+        executable(self.bin / 'shellcheck')
+        self.fake_pacman('echo shellcheck-bin', 'echo "shellcheck-bin 0.11.0-1"')
+        apps, _ = self.report()
+        self.assertFalse(apps['shellcheck']['aligned'])
+        self.assertIs(apps['shellcheck']['installed_by_groundwork'], True)
+        self.assertEqual(apps['shellcheck']['found_owner'], 'shellcheck-bin')
+        self.assertIn('omarchy pkg drop shellcheck-bin', apps['shellcheck']['offer']['text'])
+        self.assertIn('shellcheck (shellcheck): Omarchy provides omarchy/shellcheck 0.11.0-1',
+                      self.run_watch('report', '--brief').stdout)
+
+    def test_unowned_shellcheck_without_aur_package_is_not_offered(self):
+        # Installed via mise, cabal, or ~/.local/bin, not Groundwork's shellcheck-bin.
+        executable(self.bin / 'shellcheck')
+        self.fake_pacman('echo "error: No package owns $2" >&2; exit 1',
+                         'echo "error: package \'$2\' was not found" >&2; exit 1')
+        apps, _ = self.report()
+        self.assertFalse(apps['shellcheck']['aligned'])
+        self.assertIs(apps['shellcheck']['installed_by_groundwork'], False)
+        self.assertIsNone(apps['shellcheck']['offer'])
+        self.assertNotIn('shellcheck', self.run_watch('report', '--brief').stdout)
+
+    def test_unowned_shellcheck_with_aur_package_still_installed_is_offered(self):
+        executable(self.bin / 'shellcheck')
+        self.fake_pacman('echo "error: No package owns $2" >&2; exit 1',
+                         'echo "shellcheck-bin 0.11.0-1"')
+        apps, _ = self.report()
+        self.assertIs(apps['shellcheck']['installed_by_groundwork'], True)
+        self.assertIsNotNone(apps['shellcheck']['offer'])
+
+    def test_pacman_error_or_absence_offers_nothing(self):
+        executable(self.bin / 'shellcheck')
+        apps, _ = self.report()
+        self.assertIs(apps['shellcheck']['installed_by_groundwork'], False)
+        self.assertIsNone(apps['shellcheck']['offer'])
+        self.fake_pacman('echo "error: No package owns $2" >&2; exit 1',
+                         'echo "error: could not open database" >&2; exit 1')
+        apps, _ = self.report()
+        self.assertIs(apps['shellcheck']['installed_by_groundwork'], False)
+        self.assertIsNone(apps['shellcheck']['offer'])
+
+
 class OwnedCommandTests(FeedWatchFixture):
     def setUp(self):
         super().setUp()
@@ -516,6 +627,8 @@ class TableTests(unittest.TestCase):
         bitwarden = {app['id']: app for app in watch.load_table(TABLE)}['bitwarden-desktop']
         self.assertEqual([c.get('package') for c in bitwarden['candidates']], ['bitwarden'])
         self.assertEqual(bitwarden['candidates'][0]['menu'], 'Install > Service > Bitwarden')
+        self.assertEqual(bitwarden['probe'], {
+            'flatpak': 'com.bitwarden.desktop', 'command': 'bitwarden-desktop', 'owner': 'bitwarden'})
 
     def test_cursor_is_the_cursor_bin_package_and_only_an_unowned_command_is_reported(self):
         cursor = {app['id']: app for app in watch.load_table(TABLE)}['cursor']
@@ -529,10 +642,16 @@ class TableTests(unittest.TestCase):
         table = json.loads(TABLE.read_text())
         shellcheck = {app['id']: app for app in watch.load_table(TABLE)}['shellcheck']
         self.assertEqual({c['package'] for c in shellcheck['candidates']}, {'shellcheck'})
-        self.assertEqual(shellcheck['probe'], {'command': 'shellcheck', 'owner': 'shellcheck'})
-        self.assertEqual(shellcheck['self_install']['recheck'], '2026-12-03')
+        self.assertEqual(shellcheck['probe'], {
+            'package': 'shellcheck-bin', 'command': 'shellcheck', 'owner': 'shellcheck'})
+        self.assertEqual(shellcheck['self_install']['recheck'], '2027-01-25')
         self.assertIn('0021-default-host-tools.md', shellcheck['self_install']['evidence'] + shellcheck['doc'])
         self.assertIn('lsof', table['not_watched'])
+        self.assertIn('tailscale', table['not_watched'])
+        self.assertIn('antigravity', table['not_watched'])
+        self.assertIn('little-arms', table['not_watched'])
+        self.assertIn('remmina', table['not_watched'])
+        self.assertIn('rex', {app['id'] for app in table['apps']})
         self.assertNotIn('shellcheck', table['not_watched'])
 
     def test_migration_ids_in_the_table_exist_in_apply_layer(self):

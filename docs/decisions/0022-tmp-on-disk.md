@@ -24,7 +24,7 @@ What the machine showed:
 
 ## Why not a bigger tmpfs
 
-A larger `size=` only raises the RAM that `/tmp` can take from builds. With zram as the only swap, those pages cannot leave memory. The disk has hundreds of GB free, and btrfs compression (`zstd:3`) already applies to the root.
+A larger `size=` only raises the RAM that `/tmp` can take from builds. With zram as the only swap, those pages cannot leave memory. The disk has hundreds of GB free, and btrfs compression (`zstd:3` when this decision was written; `zstd:1` on the live mount as of 2026-12-25) already applies to the root.
 
 ## Why no fstab line
 

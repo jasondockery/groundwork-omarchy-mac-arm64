@@ -13,7 +13,42 @@ Checks:
               /etc/fstab /tmp line or a custom /etc/systemd/system/tmp.mount
               unit (setup skips the mask for either), upstream tmpfiles ageing
               of /tmp and a masked systemd-tmpfiles-clean.timer, and the scratch roots
-              omarchy.json names (decision 0022, issue #138).
+              omarchy.json names (decision 0022, issue #138). A checkout without
+              the temp-storage helper reports that gap.
+  antigravity agy from the antigravity-cli package (issue 162). Missing agy is
+              reported when the setup choice is on. When the feed version is in
+              antigravity-cli-rejected.json for this page size, that line says
+              the version was refused and does not suggest installing it. A
+              version older than 1.5.1 cannot satisfy T3 Code's Antigravity
+              provider. 1.5.1 through 1.5.11 still runs; 1.5.12 or newer is
+              recommended. The probe is `agy --version` only.
+              `--without-antigravity` skips this check.
+  rex         rex server/CLI, little-arms desktop client, ~/.config/rex/init.lua,
+              and the user systemd service when systemd --user is active (issue 164).
+              `--without-rex` skips this check.
+  remmina     remmina binary, its VNC plugin (/usr/lib/remmina/plugins/remmina-plugin-vnc.so),
+              and libvncserver (/usr/lib/libvncclient.so*) for controlling remote Macs
+              over Tailscale (issue #173). Read-only; never launches remmina.
+  t3 code     read-only aggregate disk usage of ~/.config/t3code-v2/IndexedDB
+              without opening the database (issue #170). Warns when it exceeds
+              512 MiB and points to the safe `thread` object store recovery step.
+              Skipped when T3 Code's IndexedDB directory is absent.
+  syncthing   read-only groundwork-obsidian folder state from
+              scripts/groundwork-syncthing.py (issue #115). Skipped when neither
+              syncthing nor syncthing.json is present.
+  github https owner-routed GitHub HTTPS credentials via
+              core/git-credential/check-github-https.sh --root ~/code --root
+              ~/worktrees, plus verifying that the Groundwork owner-routed gh
+              wrapper is installed at ~/.local/state/omarchy/agent-accounts/bin/gh
+              and is first on PATH (issues #187, #191). Skipped when
+              github-https.gitconfig is absent and no mapped gh account is
+              logged in.
+  storage     TRIM through LUKS and the plocate prune drop-in (decision 0023).
+              Each gap is printed with the command that fixes it. A directory
+              property cannot choose a zstd level, so that check does not set
+              one. A checkout without the storage helper reports that gap.
+              Nothing here enables discards, starts a timer, or sets a property.
+              --help and bad usage do not need either helper.
 
 --brief prints only problems, one line each, and nothing when every check
 passes. update-all runs it that way, after the update, next to its other reports.
@@ -23,8 +58,10 @@ fails, 2 for bad usage.
 """
 import argparse
 import importlib.util
+import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -43,6 +80,30 @@ HOST_TOOLS = (
     ('git', 'git', 'sudo pacman -S --needed git'),
 )
 PS_PROBE_SECONDS = 5
+# T3 Code's Antigravity provider needs agy 1.5.1. 1.5.12 or newer is what
+# current Omarchy feeds ship and what this layer recommends (issue 162).
+AGY_MINIMUM = (1, 5, 1)
+AGY_RECOMMENDED = (1, 5, 12)
+AGY_PROBE_SECONDS = 5
+AGY_VERSION = re.compile(r'(\d+)\.(\d+)\.(\d+)')
+T3_INDEXEDDB_WARN_BYTES = 512 * 1024 * 1024
+REMMINA_VNC_PLUGIN = Path('usr/lib/remmina/plugins/remmina-plugin-vnc.so')
+REMMINA_VNC_LIB_DIR = Path('usr/lib')
+REMMINA_VNC_LIB_GLOB = 'libvncclient.so*'
+
+
+def load_storage():
+    """The storage helper beside this script, or None when this checkout does not have it."""
+    path = Path(__file__).with_name('groundwork-storage.py')
+    if not path.is_file():
+        return None
+    spec = importlib.util.spec_from_file_location('groundwork_storage', path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+STORAGE = load_storage()
 
 
 def ps_supports_lstart(ps, environ):
@@ -70,15 +131,311 @@ def host_tool_problems(environ):
     return problems
 
 
+def antigravity_opted_out(environ):
+    """True only when omarchy.json saves antigravity as false. A missing or broken file stays on."""
+    home = environ.get('HOME') or ''
+    if not home:
+        return False
+    config_home = environ.get('XDG_CONFIG_HOME') or str(Path(home) / '.config')
+    path = Path(config_home) / 'groundwork' / 'omarchy.json'
+    try:
+        if path.is_symlink() or not path.is_file():
+            return False
+        value = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, UnicodeError, ValueError):
+        return False
+    return isinstance(value, dict) and value.get('antigravity') is False
+
+
+def parse_agy_version(text):
+    """The first x.y.z in `text`, or None."""
+    match = AGY_VERSION.search(text or '')
+    if not match:
+        return None
+    return tuple(int(part) for part in match.groups())
+
+
+def read_agy_version(agy, environ):
+    """Version tuple from `agy --version`, or None when it cannot be read.
+
+    stdin is closed and the wait is bounded. This does not pass --help.
+    """
+    try:
+        result = subprocess.run([agy, '--version'], env=environ, stdin=subprocess.DEVNULL,
+                                capture_output=True, text=True, errors='replace',
+                                timeout=AGY_PROBE_SECONDS)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if result.returncode != 0:
+        return None
+    return parse_agy_version(result.stdout + '\n' + result.stderr)
+
+
+def antigravity_state_dir(environ):
+    state_home = environ.get('XDG_STATE_HOME') or ''
+    if not state_home:
+        home = environ.get('HOME') or ''
+        if not home:
+            return None
+        state_home = str(Path(home) / '.local' / 'state')
+    return Path(state_home) / 'groundwork'
+
+
+def antigravity_cli_feed_version(environ):
+    """Version `pacman -Si antigravity-cli` offers, or None when it cannot be read."""
+    probe = dict(environ)
+    probe['LC_ALL'] = 'C'
+    try:
+        result = subprocess.run(['pacman', '-Si', 'antigravity-cli'], env=probe,
+                                stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                                errors='replace', timeout=AGY_PROBE_SECONDS)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if result.returncode != 0:
+        return None
+    for line in result.stdout.splitlines():
+        key, _, value = line.partition(':')
+        if key.strip() == 'Version' and value.strip():
+            return value.strip()
+    return None
+
+
+def refused_antigravity_cli_version(environ):
+    """The feed version remembered as refused for this page size, or None."""
+    version = antigravity_cli_feed_version(environ)
+    if not version:
+        return None
+    state = antigravity_state_dir(environ)
+    if state is None:
+        return None
+    path = state / 'antigravity-cli-rejected.json'
+    try:
+        if path.is_symlink() or not path.is_file():
+            return None
+        document = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, UnicodeError, ValueError):
+        return None
+    if not isinstance(document, dict):
+        return None
+    try:
+        page = str(os.sysconf('SC_PAGESIZE'))
+    except (OSError, ValueError, AttributeError):
+        return None
+    versions = document.get(page)
+    if not isinstance(versions, list):
+        return None
+    if any(item == version for item in versions if isinstance(item, str)):
+        return version
+    return None
+
+
+def antigravity_report(environ):
+    """(problems, summary), or None when Antigravity is opted out."""
+    if antigravity_opted_out(environ):
+        return None
+    found = shutil.which('agy', path=environ.get('PATH', ''))
+    if not found:
+        refused = refused_antigravity_cli_version(environ)
+        if refused:
+            return ([f'agy is missing (antigravity-cli). {refused} was refused for this kernel\'s '
+                     'page size. Wait for another version in the feed.'], '')
+        return (['agy is missing (antigravity-cli). Install it with: omarchy-install-ai-cli agy'], '')
+    version = read_agy_version(found, environ)
+    if version is None:
+        return ([f'{found} is installed but its version could not be read from agy --version.'], '')
+    rendered = '.'.join(str(part) for part in version)
+    if version < AGY_MINIMUM:
+        return ([f'agy {rendered} is older than 1.5.1, which T3 Code\'s Antigravity provider needs. '
+                 'Update it with: omarchy update'], '')
+    if version < AGY_RECOMMENDED:
+        return ([f'agy {rendered} runs, and 1.5.12 or newer is recommended. Update it with: omarchy update'], '')
+    return ([], f'agy {rendered}')
+
+
+def rex_report(environ):
+    """(problems, summary) from scripts/groundwork-rex.py, or None when opted out."""
+    path = Path(__file__).resolve().parent / 'groundwork-rex.py'
+    if not path.is_file():
+        return ['groundwork-rex.py is missing from this checkout.'], ''
+    spec = importlib.util.spec_from_file_location('groundwork_rex', path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.report(environ)
+
+
+def remmina_system_root(environ):
+    """GROUNDWORK_TEST_ROOT relocates system paths, only with GROUNDWORK_TESTING=1."""
+    relocated = environ.get('GROUNDWORK_TEST_ROOT')
+    if not relocated:
+        return Path('/')
+    if environ.get('GROUNDWORK_TESTING') != '1':
+        return None
+    return Path(relocated)
+
+
+def _has_vnc_client_lib(lib_dir):
+    """True when libvncclient.so* exists as a file under lib_dir."""
+    if not lib_dir.is_dir():
+        return False
+    try:
+        for candidate in lib_dir.glob(REMMINA_VNC_LIB_GLOB):
+            if candidate.is_file():
+                return True
+    except OSError:
+        return False
+    return False
+
+
+def remmina_report(environ):
+    """(problems, summary) for Remmina and its VNC backend (issue #173). Read-only."""
+    root = remmina_system_root(environ)
+    if root is None:
+        return (['GROUNDWORK_TEST_ROOT is a test-only variable. Unset it and rerun.'], '')
+    problems = []
+    remmina_bin = shutil.which('remmina', path=environ.get('PATH', ''))
+    if not remmina_bin:
+        problems.append('remmina is missing (remmina). Install it with: omarchy pkg add remmina')
+    else:
+        plugin = root / REMMINA_VNC_PLUGIN
+        if not plugin.is_file():
+            problems.append(
+                'Remmina VNC plugin (/usr/lib/remmina/plugins/remmina-plugin-vnc.so) is missing. '
+                'Reinstall it with: sudo pacman -S remmina'
+            )
+    if not _has_vnc_client_lib(root / REMMINA_VNC_LIB_DIR):
+        problems.append(
+            'libvncserver is missing (/usr/lib/libvncclient.so* not found; needed by Remmina VNC). '
+            'Install it with: omarchy pkg add libvncserver'
+        )
+    if problems:
+        return (problems, '')
+    return ([], 'remmina, VNC plugin, libvncserver')
+
+
+def _human_bytes(n):
+    value = float(n)
+    for unit in ('B', 'KiB', 'MiB', 'GiB'):
+        if value < 1024 or unit == 'GiB':
+            return f'{value:.0f} {unit}' if unit == 'B' else f'{value:.1f} {unit}'
+        value /= 1024
+
+
+def _tree_size(path):
+    """Aggregate byte size under path without following symlinks or opening files."""
+    total = 0
+    stack = [str(path)]
+    while stack:
+        try:
+            with os.scandir(stack.pop()) as entries:
+                for entry in entries:
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            stack.append(entry.path)
+                        else:
+                            total += entry.stat(follow_symlinks=False).st_size
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+    return total
+
+
+def t3_indexeddb_path(environ):
+    """Path to ~/.config/t3code-v2/IndexedDB (respecting XDG_CONFIG_HOME), or None."""
+    config_home = environ.get('XDG_CONFIG_HOME') or ''
+    if not config_home:
+        home = environ.get('HOME') or ''
+        if not home:
+            return None
+        config_home = str(Path(home) / '.config')
+    return Path(config_home) / 't3code-v2' / 'IndexedDB'
+
+
+def t3_indexeddb_report(environ, warn_bytes=None):
+    """(problems, summary) for T3 Code's IndexedDB directory, or None when absent.
+
+    Read-only: walks directory entries and stats file sizes on disk without
+    opening the IndexedDB database or modifying any files.
+    """
+    if warn_bytes is None:
+        warn_bytes = T3_INDEXEDDB_WARN_BYTES
+    path = t3_indexeddb_path(environ)
+    if path is None or path.is_symlink() or not path.is_dir():
+        return None
+    size = _tree_size(path)
+    rendered = _human_bytes(size)
+    if size > warn_bytes:
+        limit = _human_bytes(warn_bytes)
+        return ([
+            f'IndexedDB at {path} is {rendered} (over {limit}). '
+            'First confirm affected threads are synced and accessible from the server, '
+            'then in DevTools -> Application -> IndexedDB -> t3code:connection-runtime '
+            'select only the `thread` object store -> Clear object store and reload. '
+            'Never delete the whole t3code:connection-runtime database or '
+            '~/.config/t3code-v2/IndexedDB (the `catalog` store holds connection profiles and tokens).'
+        ], '')
+    return ([], f'IndexedDB {rendered}')
+
+
 def temp_storage(environ):
     """(problems, summary) from scripts/groundwork-tmp.py, which sits next to this file."""
-    spec = importlib.util.spec_from_file_location('groundwork_tmp', Path(__file__).resolve().parent / 'groundwork-tmp.py')
+    path = Path(__file__).resolve().parent / 'groundwork-tmp.py'
+    if not path.is_file():
+        return ['groundwork-tmp.py is missing from this checkout.'], ''
+    spec = importlib.util.spec_from_file_location('groundwork_tmp', path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     try:
         return module.report(environ)
     except (module.TmpError, OSError) as error:
         return [f'The check could not run: {error}'], ''
+
+
+def syncthing_report(environ):
+    """(problems, summary) from scripts/groundwork-syncthing.py, or None when absent."""
+    path = Path(__file__).resolve().parent / 'groundwork-syncthing.py'
+    if not path.is_file():
+        return None
+    spec = importlib.util.spec_from_file_location('groundwork_syncthing_doctor', path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    try:
+        return module.report(environ)
+    except (module.SyncthingError, OSError) as error:
+        return [f'The check could not run: {error}'], ''
+
+
+def git_credential_report(environ):
+    """(problems, summary) from scripts/groundwork-git-credential.py, or None when absent."""
+    path = Path(__file__).resolve().parent / 'groundwork-git-credential.py'
+    if not path.is_file():
+        return None
+    spec = importlib.util.spec_from_file_location('groundwork_git_credential_doctor', path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    try:
+        return module.report(environ)
+    except OSError as error:
+        return [f'The check could not run: {error}'], ''
+
+
+def storage_report(environ, brief):
+    """(text, failed). A missing helper is a reported problem, not a traceback."""
+    if STORAGE is None:
+        line = 'groundwork-storage.py is missing from this checkout.'
+        if brief:
+            return f'Storage defaults: {line}\n', True
+        return f'Storage defaults: 1 problem\n  {line}\n', True
+    machine = STORAGE.machine_from(environ)
+    if machine is None:
+        return '', False
+    if machine is STORAGE.REFUSED:
+        line = 'GROUNDWORK_STORAGE_ROOT and INSTALL_FIXTURE are test-only. Unset them and rerun.'
+        if brief:
+            return f'Storage defaults: {line}\n', True
+        return f'Storage defaults: 1 problem\n  {line}\n', True
+    machine.deadline = STORAGE.Deadline(STORAGE.DOCTOR_SECONDS)
+    return STORAGE.format_report(STORAGE.gather(machine), brief=brief)
 
 
 def main(argv=None, environ=None):
@@ -89,6 +446,22 @@ def main(argv=None, environ=None):
     environ = dict(os.environ if environ is None else environ)
     names = ', '.join('ps -o lstart=' if command == 'ps' else command for command, _, _ in HOST_TOOLS)
     sections = [('Host tools', host_tool_problems(environ), names), ('Temp storage', *temp_storage(environ))]
+    antigravity = antigravity_report(environ)
+    if antigravity is not None:
+        sections.append(('Antigravity', *antigravity))
+    rex = rex_report(environ)
+    if rex is not None:
+        sections.append(('Rex', *rex))
+    sections.append(('Remmina', *remmina_report(environ)))
+    t3_indexeddb = t3_indexeddb_report(environ)
+    if t3_indexeddb is not None:
+        sections.append(('T3 Code', *t3_indexeddb))
+    syncthing = syncthing_report(environ)
+    if syncthing is not None:
+        sections.append(('Syncthing', *syncthing))
+    git_credential = git_credential_report(environ)
+    if git_credential is not None:
+        sections.append(('GitHub HTTPS', *git_credential))
     status = 0
     for label, problems, summary in sections:
         if args.brief:
@@ -101,6 +474,11 @@ def main(argv=None, environ=None):
                 print(f'  {line}')
         else:
             print(f'{label}: ok ({summary})')
+    storage_text, storage_failed = storage_report(environ, brief=args.brief)
+    if storage_text:
+        print(storage_text, end='')
+    if storage_failed and not args.brief:
+        status = 1
     return status
 
 

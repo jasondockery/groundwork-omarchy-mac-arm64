@@ -1,0 +1,11 @@
+-- Groundwork default Rex configuration (issue 164).
+-- Runs on Lua 5.1 inside the Rex server ($XDG_CONFIG_HOME/rex/init.lua).
+-- Groundwork creates this file only when it does not exist; any edits you
+-- make here are preserved across setup and updates.
+--
+-- Apply changes after editing:
+--   rex config reload
+--
+-- Examples (uncomment to customize):
+--   rex.bind("cmd+d", "pane.split", { direction = "right" })
+--   rex.set("resume.trust.codex", false)

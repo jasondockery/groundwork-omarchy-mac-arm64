@@ -2,12 +2,13 @@
 # Link the personal Hyprland override into $HOME.
 # For any Apple Silicon Omarchy Mac (aarch64). Reads the core/ checkout and
 # does not write it. Does not touch SSH, groundwork-mac, or /usr/share/omarchy.
-# Its only Git config write is an includeIf in ~/.config/git/config that enables
-# the commit identity guard hooks in owned repositories (decision 0017).
+# Git config writes are an includeIf in ~/.config/git/config that enables
+# the commit identity guard hooks in owned repositories (decision 0017), and
+# one include of the Groundwork-owned grep.threads cap (decision 0001).
 set -euo pipefail
 
 usage() {
-  echo "Usage: ./install.sh [--with-keyd|--without-keyd] [--with-screen-sharing|--without-screen-sharing] [--with-blip|--without-blip] [--with-local-inference|--without-local-inference] [--with-git-filter-repo|--without-git-filter-repo] [--with-tmp-on-disk|--without-tmp-on-disk] [--migrate-to-omarchy-installers] [--keep-standalone-t3]"
+  echo "Usage: ./install.sh [--with-keyd|--without-keyd] [--with-screen-sharing|--without-screen-sharing] [--with-blip|--without-blip] [--with-local-inference|--without-local-inference] [--with-git-filter-repo|--without-git-filter-repo] [--with-tmp-on-disk|--without-tmp-on-disk] [--with-easyeffects|--without-easyeffects] [--with-tailscale|--without-tailscale] [--with-antigravity|--without-antigravity] [--with-rex|--without-rex] [--migrate-to-omarchy-installers] [--keep-standalone-t3]"
   echo "Caps Lock defaults to Escape on tap and Control while held."
   echo "Saved setup choices are reused; explicit options change those choices."
   echo "--without-keyd leaves any existing keyd configuration and service unchanged."
@@ -20,6 +21,14 @@ usage() {
   echo "--without-git-filter-repo records that preference as off and leaves an installed copy alone. See docs/git-filter-repo.md."
   echo "--with-tmp-on-disk (the default) masks tmp.mount, so /tmp is on the root filesystem after the next reboot."
   echo "--without-tmp-on-disk records that preference as off and leaves an existing mask alone. See docs/decisions/0022-tmp-on-disk.md."
+  echo "--with-easyeffects (the default) installs EasyEffects and lsp-plugins-lv2 and enables the user unit groundwork-easyeffects.service for the next desktop login. It does not start EasyEffects during setup."
+  echo "--without-easyeffects records that preference as off and leaves an existing install and user unit alone. See docs/decisions/0024-easyeffects-equalizer.md."
+  echo "--with-tailscale (the default) finishes Tailscale with Omarchy's service helpers. Once this machine is signed in, that includes the operator, Taildrop receive service, bar plugin, and Admin Console app. Sign-in stays a command you run yourself."
+  echo "--without-tailscale records that preference as off and leaves an existing Tailscale install alone. See docs/decisions/0025-tailscale-omarchy-setup.md."
+  echo "--with-antigravity (the default) installs the agy CLI and the Antigravity desktop app, checks both for this kernel's pages, and pins T3 Code's Antigravity provider at the pacman-owned agy. It does not launch either app."
+  echo "--without-antigravity records that preference as off and leaves an existing install, T3 Code provider entry, and key binding alone. See docs/apps/antigravity.md."
+  echo "--with-rex (the default) installs rex via Superlogical's Omarchy-aware installer, runs rex server install when systemd --user is active, installs little-arms from the omarchy repo, and seeds ~/.config/rex/init.lua when absent."
+  echo "--without-rex records that preference as off and leaves an existing install, user service, and config alone. See docs/apps/rex.md."
   echo "--migrate-to-omarchy-installers moves apps installed another way to Omarchy's own installer,"
   echo "  even after an earlier no. Without it, setup asks first and updates only report."
   echo "--keep-standalone-t3 points ~/.local/bin/t3 back at the standalone t3 CLI that setup switched"
@@ -32,12 +41,21 @@ with_blip=0
 with_local_inference=0
 with_git_filter_repo=0
 with_tmp_on_disk=1
+with_easyeffects=1
+with_tailscale=1
+with_antigravity=1
+with_rex=1
+antigravity_bound=0
 keyd_choice=""
 sharing_choice=""
 blip_choice=""
 local_inference_choice=""
 git_filter_repo_choice=""
 tmp_on_disk_choice=""
+easyeffects_choice=""
+tailscale_choice=""
+antigravity_choice=""
+rex_choice=""
 updating=0
 update_plugins=0
 migrate_requested=0
@@ -95,6 +113,38 @@ for arg in "$@"; do
       fi
       tmp_on_disk_choice=$arg
       [[ $arg == --with-tmp-on-disk ]] && with_tmp_on_disk=1 || with_tmp_on_disk=0
+      ;;
+    --with-easyeffects | --without-easyeffects)
+      if [[ -n $easyeffects_choice && $easyeffects_choice != "$arg" ]]; then
+        echo "Choose only one of --with-easyeffects and --without-easyeffects." >&2
+        exit 64
+      fi
+      easyeffects_choice=$arg
+      [[ $arg == --with-easyeffects ]] && with_easyeffects=1 || with_easyeffects=0
+      ;;
+    --with-tailscale | --without-tailscale)
+      if [[ -n $tailscale_choice && $tailscale_choice != "$arg" ]]; then
+        echo "Choose only one of --with-tailscale and --without-tailscale." >&2
+        exit 64
+      fi
+      tailscale_choice=$arg
+      [[ $arg == --with-tailscale ]] && with_tailscale=1 || with_tailscale=0
+      ;;
+    --with-antigravity | --without-antigravity)
+      if [[ -n $antigravity_choice && $antigravity_choice != "$arg" ]]; then
+        echo "Choose only one of --with-antigravity and --without-antigravity." >&2
+        exit 64
+      fi
+      antigravity_choice=$arg
+      [[ $arg == --with-antigravity ]] && with_antigravity=1 || with_antigravity=0
+      ;;
+    --with-rex | --without-rex)
+      if [[ -n $rex_choice && $rex_choice != "$arg" ]]; then
+        echo "Choose only one of --with-rex and --without-rex." >&2
+        exit 64
+      fi
+      rex_choice=$arg
+      [[ $arg == --with-rex ]] && with_rex=1 || with_rex=0
       ;;
     --update) updating=1 ;;
     --update-plugins) update_plugins=1 ;;
@@ -199,6 +249,50 @@ if [[ -n $stored ]]; then
         ;;
     esac
   fi
+  # Only an opt-out is saved; no line means on (decision 0024).
+  if [[ -z $easyeffects_choice ]]; then
+    case ${preferences[8]-} in
+      '') ;;
+      0) with_easyeffects=0 ;;
+      *)
+        echo "Saved EasyEffects choice is invalid. Preserve ~/.config/groundwork/omarchy.json and repair it before rerunning." >&2
+        exit 1
+        ;;
+    esac
+  fi
+  # Only an opt-out is saved; no line means on (decision 0025).
+  if [[ -z $tailscale_choice ]]; then
+    case ${preferences[9]-} in
+      '') ;;
+      0) with_tailscale=0 ;;
+      *)
+        echo "Saved Tailscale choice is invalid. Preserve ~/.config/groundwork/omarchy.json and repair it before rerunning." >&2
+        exit 1
+        ;;
+    esac
+  fi
+  # Only an opt-out is saved; no line means on (issue 162).
+  if [[ -z $antigravity_choice ]]; then
+    case ${preferences[10]-} in
+      '') ;;
+      0) with_antigravity=0 ;;
+      *)
+        echo "Saved Antigravity choice is invalid. Preserve ~/.config/groundwork/omarchy.json and repair it before rerunning." >&2
+        exit 1
+        ;;
+    esac
+  fi
+  # Only an opt-out is saved; no line means on (issue 164).
+  if [[ -z $rex_choice ]]; then
+    case ${preferences[11]-} in
+      '') ;;
+      0) with_rex=0 ;;
+      *)
+        echo "Saved Rex choice is invalid. Preserve ~/.config/groundwork/omarchy.json and repair it before rerunning." >&2
+        exit 1
+        ;;
+    esac
+  fi
 fi
 
 # An updater installed before the Brave spec fast-forwards and then runs this
@@ -210,8 +304,8 @@ fi
 
 # Fail before installing packages or moving files when the checkout is incomplete.
 # The Bitwarden extension id and Brave policies are read from core, not a copy here.
-[[ -f "$root/keyd/default.conf" && -f "$root/packages/hypr/.config/hypr/input.lua" && -f "$root/scripts/seed-obsidian.py" && -f "$root/scripts/groundwork-screen-share.py" && -f "$root/scripts/groundwork-syncthing.py" && -f "$root/scripts/omarchy-plugins.py" && -f "$root/scripts/groundwork-node-pin.py" && -f "$root/scripts/groundwork-commit-guard.py" && -f "$root/scripts/groundwork-tmp.py" && -f "$root/core/browser/brave.json" && ! -L "$root/core/browser/brave.json" ]] || {
-  echo "The checkout is incomplete: keyd config, Hyprland input override, Obsidian helper, Syncthing helper, plugin helper, Node pin helper, commit guard helper, temp storage helper, or Brave spec is missing." >&2
+[[ -f "$root/keyd/default.conf" && -f "$root/packages/hypr/.config/hypr/input.lua" && -f "$root/packages/hypr/.config/hypr/passthrough.lua" && -f "$root/scripts/seed-obsidian.py" && -f "$root/scripts/groundwork-screen-share.py" && -f "$root/scripts/groundwork-syncthing.py" && -f "$root/scripts/omarchy-plugins.py" && -f "$root/scripts/groundwork-node-pin.py" && -f "$root/scripts/groundwork-commit-guard.py" && -f "$root/scripts/groundwork-git-credential.py" && -f "$root/scripts/groundwork-grep-threads.py" && -f "$root/scripts/groundwork-tmp.py" && -f "$root/scripts/groundwork-storage.py" && -f "$root/scripts/groundwork-antigravity.py" && -f "$root/scripts/groundwork-rex.py" && -f "$root/config/plocate-updatedb.service.d.conf" && -f "$root/config/groundwork-easyeffects.service" && -f "$root/config/groundwork-antigravity.lua" && -f "$root/config/rex-init.lua" && -f "$root/core/browser/brave.json" && ! -L "$root/core/browser/brave.json" ]] || {
+  echo "The checkout is incomplete: keyd config, Hyprland input override, Hyprland passthrough override, Obsidian helper, Syncthing helper, plugin helper, Node pin helper, commit guard helper, git credential helper, grep threads helper, temp storage helper, storage helper, Antigravity helper, Rex helper, plocate drop-in, EasyEffects unit, Antigravity binding, Rex default config, or Brave spec is missing." >&2
   exit 1
 }
 
@@ -259,6 +353,135 @@ screen_share_rule_marker="${XDG_STATE_HOME:-$HOME/.local/state}/groundwork/ufw-s
 service_ready() {
   systemctl is-enabled --quiet "$1" 2>/dev/null && systemctl is-active --quiet "$1" 2>/dev/null
 }
+# Tailscale (decision 0025). Omarchy's installed-helper reports the daemon.
+# The operator, Taildrop receive service, bar plugin, and Admin Console app
+# are the rest of omarchy-install-service-tailscale. Setup never runs
+# `tailscale up`. Status and prefs are read only to choose the next step;
+# nothing from them is stored.
+tailscale_login_command='sudo tailscale up --accept-routes --timeout=5m'
+tailscale_admin_url='https://login.tailscale.com/admin/machines'
+tailscale_admin_icon='https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/png/tailscale-light.png'
+tailscale_signed_in() {
+  local status_json
+  status_json=$(timeout 15 tailscale status --json 2>/dev/null) || return 1
+  printf '%s' "$status_json" | python3 -c 'import json,sys
+try:
+    data=json.loads(sys.stdin.read())
+except json.JSONDecodeError:
+    raise SystemExit(1)
+raise SystemExit(0 if isinstance(data, dict) and data.get("BackendState")=="Running" else 1)'
+}
+tailscale_operator_current() {
+  local prefs
+  [[ -n ${USER:-} ]] || return 1
+  prefs=$(timeout 15 tailscale debug prefs 2>/dev/null) || return 1
+  printf '%s' "$prefs" | python3 -c 'import json,os,sys
+try:
+    data=json.loads(sys.stdin.read())
+except json.JSONDecodeError:
+    raise SystemExit(1)
+operator=data.get("OperatorUser") if isinstance(data, dict) else None
+raise SystemExit(0 if isinstance(operator, str) and operator==os.environ.get("USER") else 1)'
+}
+tailscale_receive_current() {
+  systemctl --user is-enabled --quiet omarchy-tailscale-receive.service &&
+    systemctl --user is-active --quiet omarchy-tailscale-receive.service
+}
+tailscale_plugin_enabled() {
+  local listed
+  listed=$(omarchy-plugin-list --json 2>/dev/null) || return 1
+  printf '%s' "$listed" | python3 -c 'import json,sys
+try:
+    data=json.loads(sys.stdin.read())
+except json.JSONDecodeError:
+    raise SystemExit(1)
+ok=isinstance(data, list) and any(isinstance(item, dict) and item.get("id")=="omarchy.tailscale" and item.get("enabled") is True for item in data)
+raise SystemExit(0 if ok else 1)'
+}
+tailscale_admin_desktop() {
+  printf '%s\n' "${XDG_DATA_HOME:-$HOME/.local/share}/applications/Tailscale.desktop"
+}
+tailscale_admin_app_current() {
+  local desktop
+  desktop=$(tailscale_admin_desktop)
+  if [[ -L $desktop || ! -f $desktop ]]; then
+    return 1
+  fi
+  python3 -c 'import pathlib,sys
+text=pathlib.Path(sys.argv[1]).read_text(errors="replace")
+raise SystemExit(0 if sys.argv[2] in text else 1)' "$desktop" "$tailscale_admin_url"
+}
+tailscale_status_helper() {
+  if command -v omarchy-runs-tailscale >/dev/null; then
+    printf '%s\n' omarchy-runs-tailscale
+  elif command -v omarchy-installed-service-tailscale >/dev/null; then
+    printf '%s\n' omarchy-installed-service-tailscale
+  else
+    return 1
+  fi
+}
+tailscale_login_needed() {
+  echo "Complete tailnet sign-in with: $tailscale_login_command"
+  echo "Run that command on this machine when you can sign in. Then rerun groundwork-update to set the operator and enable Taildrop, the bar plugin, and the Admin Console app."
+}
+install_tailscale() {
+  local helper helper_status=0 installed=0 desktop
+  if ! helper=$(tailscale_status_helper); then
+    echo "Neither omarchy-runs-tailscale nor omarchy-installed-service-tailscale is on PATH. Update Omarchy, then rerun ./install.sh. Tailscale was left unchanged." >&2
+    exit 1
+  fi
+  timeout 15 "$helper" >/dev/null 2>&1 || helper_status=$?
+  if [[ $helper_status -eq 124 ]]; then
+    echo "Omarchy's Tailscale check did not finish within 15 seconds, so setup left Tailscale unchanged." >&2
+    tailscale_login_needed
+    return 0
+  fi
+  if [[ $helper_status -eq 0 ]]; then
+    installed=1
+  fi
+  if [[ $installed -eq 0 ]]; then
+    omarchy-pkg-add tailscale
+    if ! command -v tailscale >/dev/null; then
+      echo "tailscale is still unavailable after omarchy-pkg-add. Update Omarchy and its package feed, resolve the package error, then rerun ./install.sh." >&2
+      exit 1
+    fi
+    sudo systemctl enable --now tailscaled.service
+  fi
+  if ! tailscale_signed_in; then
+    tailscale_login_needed
+    return 0
+  fi
+  if [[ -z ${USER:-} ]]; then
+    echo "USER is unset, so the Tailscale operator was left unchanged. Rerun from a login session." >&2
+  elif ! tailscale_operator_current; then
+    sudo tailscale set --operator="$USER"
+    echo "Tailscale operator is the current user."
+  fi
+  if ! tailscale_receive_current; then
+    if systemctl --user enable --now omarchy-tailscale-receive.service; then
+      echo "Taildrop receive is enabled. Files land in ~/Downloads."
+    else
+      echo "Taildrop receive was not enabled. When the user service manager is available, run: systemctl --user enable --now omarchy-tailscale-receive.service" >&2
+    fi
+  fi
+  if ! tailscale_plugin_enabled; then
+    if omarchy-plugin-enable omarchy.tailscale; then
+      echo "The Tailscale bar plugin is enabled."
+    else
+      echo "The Tailscale bar plugin was not enabled. Run: omarchy-plugin-enable omarchy.tailscale" >&2
+    fi
+  fi
+  desktop=$(tailscale_admin_desktop)
+  if [[ -L $desktop ]]; then
+    echo "Leaving $desktop alone because it is a symlink. The Tailscale Admin Console app was not replaced." >&2
+  elif ! tailscale_admin_app_current; then
+    if omarchy-webapp-install "Tailscale" "$tailscale_admin_url" "$tailscale_admin_icon"; then
+      echo "The Tailscale Admin Console app is installed."
+    else
+      echo "The Tailscale Admin Console app was not installed. Run: omarchy-webapp-install \"Tailscale\" \"$tailscale_admin_url\" \"$tailscale_admin_icon\"" >&2
+    fi
+  fi
+}
 chromium_extension_current() {
   [[ $(stat -c %a "$chromium_dir" 2>/dev/null) == 755 && $(stat -c %a "$extension_dir" 2>/dev/null) == 755 ]] &&
     cmp -s "$extension_source" "$extension_dir/$bitwarden_extension" &&
@@ -283,16 +506,76 @@ honeykrisp_icd_present() {
 }
 # Omarchy's Install > Service > Bitwarden adds the bitwarden package. The
 # aarch64 feed first had it on 2026-10-28; before that only the Flatpak worked.
-# pacman -Si reads the local sync database and needs no sudo. A version that
-# already failed setup's checks on this kernel counts as unavailable, so it is
-# not retried, offered, or asked sudo for until the feed has another version.
+# pacman -Si reads the local sync database and needs no sudo. Present is exit
+# 0. Absent is stderr "was not found" without "does not exist", the same split
+# as pacman_si in omarchy-feed-watch.py. Any other failure is unknown, and an
+# unknown query does not install the user Flatpak. A version that already
+# failed setup's checks on this kernel counts as unavailable, so it is not
+# retried, offered, or asked sudo for until the feed has another version.
+# The user Flatpak is installed only when the query proves the feed has no
+# bitwarden package. LC_ALL=C matches the updater. A translated Version label
+# is not the signal, so it cannot hide a package.
 bitwarden_flatpak=com.bitwarden.desktop
+bitwarden_feed_state() {
+  local status stderr
+  if ! command -v pacman >/dev/null 2>&1; then
+    printf '%s\n' unknown
+    return 0
+  fi
+  status=0
+  stderr=$(LC_ALL=C pacman -Si bitwarden 2>&1 >/dev/null) || status=$?
+  if [[ $status -eq 0 ]]; then
+    printf '%s\n' present
+  elif [[ $stderr == *'was not found'* && $stderr != *'does not exist'* ]]; then
+    printf '%s\n' absent
+  else
+    printf '%s\n' unknown
+  fi
+}
+bitwarden_in_feed() {
+  [[ $(bitwarden_feed_state) == present ]]
+}
+bitwarden_feed_absent() {
+  [[ $(bitwarden_feed_state) == absent ]]
+}
 bitwarden_native_available() {
-  command -v pacman >/dev/null && pacman -Si bitwarden >/dev/null 2>&1 &&
+  bitwarden_in_feed &&
     ! python3 "$root/scripts/groundwork-update.py" bitwarden-rejected
 }
 bitwarden_flatpak_installed() {
   command -v flatpak >/dev/null && flatpak --user info "$bitwarden_flatpak" >/dev/null 2>&1
+}
+# Omarchy's bitwarden package installs /usr/bin/bitwarden-desktop; also accept
+# a bitwarden command if a package build provides one.
+bitwarden_command_present() {
+  command -v bitwarden-desktop >/dev/null || command -v bitwarden >/dev/null
+}
+# The Bitwarden desktop command on PATH must be the package's own file. A user
+# wrapper, for example one that runs the Flatpak, does not count as the native app.
+bitwarden_package_command() {
+  local name executable owner
+  for name in bitwarden-desktop bitwarden; do
+    if executable=$(command -v "$name"); then
+      owner=$(pacman -Qoq "$executable" 2>/dev/null) || continue
+      [[ $owner == bitwarden ]] && return 0
+    fi
+  done
+  return 1
+}
+# Print the first Bitwarden desktop command on PATH that Omarchy's bitwarden
+# package does not own.
+bitwarden_foreign_command() {
+  local name executable owner
+  for name in bitwarden-desktop bitwarden; do
+    if executable=$(command -v "$name"); then
+      owner=$(pacman -Qoq "$executable" 2>/dev/null) || owner=""
+      if [[ $owner != bitwarden ]]; then
+        printf '%s\n' "$executable"
+        return 0
+      fi
+    fi
+  done
+  return 1
 }
 local_inference_ready() {
   local vulkan_dir=$test_root/usr/lib/ollama/vulkan
@@ -346,6 +629,67 @@ tmp_unit_conflict() {
 }
 tmp_mask_needed() {
   [[ $with_tmp_on_disk -eq 1 ]] && ! tmp_mount_masked && ! tmp_fstab_conflict && ! tmp_unit_conflict
+}
+# EasyEffects (decision 0024). lsp-plugins-lv2 has no command; the equalizer
+# lives as LV2 bundles under /usr/lib/lv2 whose names contain "lsp".
+# The installed unit name is ours. easyeffects.service is never read or written.
+easyeffects_unit_name=groundwork-easyeffects.service
+easyeffects_unit_src=$root/config/groundwork-easyeffects.service
+easyeffects_unit_dir=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user
+easyeffects_unit=$easyeffects_unit_dir/$easyeffects_unit_name
+easyeffects_ownership_marker='# Groundwork EasyEffects (decision 0024)'
+easyeffects_enable_marker=${XDG_STATE_HOME:-$HOME/.local/state}/groundwork/easyeffects-enable-needed
+# Previous revisions recorded a failed restart under this name. Clear it once
+# enable succeeds so a pending restart still finishes as an enable.
+easyeffects_legacy_restart_marker=${XDG_STATE_HOME:-$HOME/.local/state}/groundwork/easyeffects-restart-needed
+easyeffects_plugins_present() {
+  local dir="$test_root/usr/lib/lv2"
+  [[ -d "$dir" ]] && compgen -G "$dir/*lsp*" >/dev/null
+}
+# Remmina VNC client (issue #173). libvncserver has no command; it provides
+# /usr/lib/libvncclient.so* so Remmina's VNC plugin can load.
+remmina_vnc_lib_present() {
+  local dir="$test_root/usr/lib"
+  [[ -d "$dir" ]] && compgen -G "$dir/libvncclient.so*" >/dev/null
+}
+easyeffects_unit_current() {
+  [[ -f $easyeffects_unit && ! -L $easyeffects_unit ]] && cmp -s "$easyeffects_unit_src" "$easyeffects_unit"
+}
+easyeffects_unit_owned() {
+  local line
+  [[ -f $easyeffects_unit && ! -L $easyeffects_unit ]] || return 1
+  while IFS= read -r line || [[ -n ${line-} ]]; do
+    if [[ $line == "$easyeffects_ownership_marker" ]]; then
+      return 0
+    fi
+  done < "$easyeffects_unit"
+  return 1
+}
+easyeffects_refuse_whitespace_path() {
+  local found
+  found=$(command -v easyeffects || true)
+  if [[ -z $found ]]; then
+    echo "easyeffects is not on PATH. Install it with: omarchy pkg add easyeffects" >&2
+    exit 1
+  fi
+  # Fail closed before writing or enabling the unit. The command that would
+  # run is this path, and a path with whitespace is not accepted.
+  if [[ $found == *[[:space:]]* ]]; then
+    echo "Refusing to enable EasyEffects: the executable path contains whitespace: $found" >&2
+    echo "Put easyeffects on PATH at a path without spaces, then rerun ./install.sh." >&2
+    exit 1
+  fi
+}
+easyeffects_mark_enable_needed() {
+  python3 "$root/scripts/groundwork-update.py" marker write easyeffects-enable-needed pending || true
+}
+easyeffects_clear_enable_needed() {
+  if [[ -e $easyeffects_enable_marker || -L $easyeffects_enable_marker ]]; then
+    python3 "$root/scripts/groundwork-update.py" marker remove easyeffects-enable-needed || true
+  fi
+  if [[ -e $easyeffects_legacy_restart_marker || -L $easyeffects_legacy_restart_marker ]]; then
+    python3 "$root/scripts/groundwork-update.py" marker remove easyeffects-restart-needed || true
+  fi
 }
 # Brave (decision 0015). Install with Omarchy's browser installer, then keep it
 # only when its ELF files and a short launch work on this kernel. Chromium stays.
@@ -435,19 +779,49 @@ brave_changes_needed() {
   brave_policy_current && return 1
   return 0
 }
-# The default browser as Omarchy names it (brave, chromium, ...), or nothing.
+# The default browser as Omarchy names it (brave, chromium, chrome, ...), or nothing.
 # `omarchy default browser` runs omarchy-default-browser.
 brave_current_default() {
   command -v omarchy-default-browser >/dev/null 2>&1 || return 0
   omarchy default browser 2>/dev/null || true
 }
+# Omarchy 4.6 fresh installs ship Google Chrome (default "chrome") instead of
+# Chromium; upgraded installs keep Chromium.
+is_omarchy_base_browser() {
+  case "${1:-}" in
+    chromium|chrome|google-chrome) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+omarchy_base_browser_id() {
+  local current
+  current=$(brave_current_default)
+  if [[ $current == chrome || $current == google-chrome ]]; then
+    echo chrome
+  elif ! command -v chromium >/dev/null 2>&1 &&
+    (command -v google-chrome-stable >/dev/null 2>&1 || command -v google-chrome >/dev/null 2>&1); then
+    echo chrome
+  else
+    echo chromium
+  fi
+}
+omarchy_base_browser_name() {
+  if [[ $(omarchy_base_browser_id) == chrome ]]; then
+    echo "Google Chrome"
+  else
+    echo "Chromium"
+  fi
+}
 # Say what the default actually is. A later brave-bin that fails its checks
 # stays installed when this run did not add it, and the default stays Brave.
 brave_default_sentence() {
+  local base_id base_name
+  base_id=$(omarchy_base_browser_id)
+  base_name=$(omarchy_base_browser_name)
   if [[ $(brave_current_default) == brave ]]; then
-    echo "Brave stays the default. To put Chromium back, run omarchy default browser chromium."
+    echo "Brave stays the default. To put $base_name back, run omarchy default browser $base_id."
   else
-    echo "Chromium stays the default."
+    echo "$base_name stays the default."
   fi
 }
 brave_fail() {
@@ -543,7 +917,7 @@ run_brave_installer() {
 }
 add_and_assess_brave() {
   if ! run_brave_installer; then
-    echo "omarchy-install-browser brave failed, so Chromium stays the default." >&2
+    echo "omarchy-install-browser brave failed, so $(omarchy_base_browser_name) stays the default." >&2
     brave_usable=0
     return 1
   fi
@@ -632,11 +1006,16 @@ privileged_changes_needed() {
   local executable
   # Missing tools are installed through omarchy pkg add or Omarchy's installers.
   # readelf (binutils) is what update-all uses to check T3 Code builds.
-  # lsof is a default host tool (decision 0021). shellcheck is not listed: it is
-  # optional and never the reason for a sudo prompt (install_shellcheck).
-  for executable in cursor herdr tailscale syncthing obsidian bw readelf lsof; do
+  # lsof is a default host tool (decision 0021). shellcheck and the optional
+  # provider CLIs (claude, codex, opencode, grok) are not listed: they are
+  # optional and never the reason for a sudo prompt (install_shellcheck,
+  # install_provider_cli).
+  for executable in cursor herdr syncthing obsidian bw readelf lsof; do
     command -v "$executable" >/dev/null || return 0
   done
+  # Remmina VNC client and its libvncserver backend (issue #173).
+  command -v remmina >/dev/null || return 0
+  remmina_vnc_lib_present || return 0
   tmp_mask_needed && return 0
   # FreeTube is a user Flatpak, so a missing flatpak package still needs
   # administrator permission even when a native Bitwarden desktop is present.
@@ -647,15 +1026,27 @@ privileged_changes_needed() {
   # (Setup always asks once up front, which covers a t3-cli migration.)
   t3_install_needed && return 0
   # A missing Bitwarden desktop becomes Omarchy's package when the feed has it.
-  if ! command -v bitwarden >/dev/null && ! bitwarden_flatpak_installed && bitwarden_native_available; then
+  if ! bitwarden_command_present && ! bitwarden_flatpak_installed && bitwarden_native_available; then
     return 0
   fi
   # A missing Brave install or a policy that is not root:root and current needs
   # administrator permission. Retrying a launch of an installed brave-bin does not.
   brave_changes_needed && return 0
-  service_ready tailscaled || return 0
+  local tailscale_helper
+  if [[ $with_tailscale -eq 1 ]] && tailscale_helper=$(tailscale_status_helper); then
+    # 124 is the 15-second timeout, and decision 0025 does not ask for administrator permission.
+    local helper_status=0
+    timeout 15 "$tailscale_helper" >/dev/null 2>&1 || helper_status=$?
+    if [[ $helper_status -eq 0 ]]; then
+      if tailscale_signed_in && ! tailscale_operator_current; then
+        return 0
+      fi
+    elif [[ $helper_status -ne 124 ]]; then
+      return 0
+    fi
+  fi
   ! syncthing_linger_needed || return 0
-  if command -v chromium >/dev/null; then
+  if command -v chromium >/dev/null || brave_package_command; then
     chromium_extension_current || return 0
   fi
   if [[ $with_screen_sharing -eq 1 ]]; then
@@ -677,6 +1068,30 @@ privileged_changes_needed() {
   if [[ $with_local_inference -eq 1 ]] && ! local_inference_ready; then
     return 0
   fi
+  if [[ $with_easyeffects -eq 1 ]]; then
+    command -v easyeffects >/dev/null || return 0
+    easyeffects_plugins_present || return 0
+  fi
+  # agy and the Antigravity desktop app (issue 162). A version already refused
+  # on this kernel is not a reason to ask for administrator permission.
+  if [[ $with_antigravity -eq 1 ]]; then
+    if ! command -v agy >/dev/null; then
+      python3 "$root/scripts/groundwork-update.py" package-rejected antigravity-cli || return 0
+    fi
+    if ! command -v antigravity >/dev/null; then
+      python3 "$root/scripts/groundwork-update.py" package-rejected antigravity || return 0
+    fi
+  fi
+  if [[ $with_rex -eq 1 ]]; then
+    if ! command -v rex >/dev/null || ! command -v little-arms >/dev/null; then
+      return 0
+    fi
+  fi
+  # TRIM, fstrim.timer, or the plocate drop-in still pending (decision 0023).
+  # Read-only. A directory zstd level is not applied.
+  if python3 "$root/scripts/groundwork-storage.py" needed; then
+    return 0
+  fi
   return 1
 }
 
@@ -690,6 +1105,9 @@ if [[ "$EUID" -ne 0 && $needs_privilege -eq 1 && $updating -eq 1 ]]; then
   # Prime sudo once in the foreground terminal before the first privileged step.
   if [[ -r /dev/tty && -w /dev/tty ]] && : </dev/tty >/dev/null; then
     echo "This update changes system settings and needs administrator permission."
+    # Read-only. When discards are still off, this says the disk passphrase is
+    # a separate prompt from the administrator password.
+    python3 "$root/scripts/groundwork-storage.py" explain || true
     sudo_status=0
     # shellcheck disable=SC2024
     sudo /usr/bin/true </dev/tty >/dev/tty 2>/dev/tty || sudo_status=$?
@@ -699,6 +1117,7 @@ if [[ "$EUID" -ne 0 && $needs_privilege -eq 1 && $updating -eq 1 ]]; then
     fi
   elif ! sudo -n /usr/bin/true 2>/dev/null; then
     echo "This update needs administrator permission, and no terminal is available to ask for it." >&2
+    python3 "$root/scripts/groundwork-storage.py" explain >&2 || true
     echo "Nothing was changed. Run update-all or groundwork-update from a terminal." >&2
     exit 1
   fi
@@ -858,38 +1277,87 @@ install_cursor() {
   fi
   ensure_cursor_password_store
 }
-# Omarchy owns provider versions and configuration through its default mise
-# tools. Install those declarations without choosing a default agent or writing
-# a competing user config. Existing provider commands retain their owner.
+# Omarchy ships coding agent CLIs as packages in its repository and installs
+# them through omarchy-install-ai-cli (which also writes agent-account
+# dispatchers under ~/.local/state/omarchy/agent-accounts/bin). Checked
+# 2026-12-25: /etc/mise/conf.d/omarchy-tools.toml declares no mise tools.
+# Existing provider commands retain their owner, and an optional provider that
+# cannot be installed is reported without aborting setup (issue #179).
 provider_ready() {
-  local provider=$1 executable underlying
+  local provider=$1 executable candidate underlying
   executable=$(command -v "$provider") || return 1
+  case "$executable" in
+    */omarchy/agent-accounts/bin/*)
+      # An account dispatcher can outlive a removed CLI; verify a real
+      # executable exists behind it on PATH.
+      executable=""
+      while IFS= read -r candidate; do
+        case "$candidate" in
+          */omarchy/agent-accounts/bin/*) continue ;;
+        esac
+        if [[ -x $candidate ]]; then
+          executable=$candidate
+          break
+        fi
+      done < <(type -aP "$provider" 2>/dev/null || true)
+      [[ -n $executable ]] || return 1
+      ;;
+  esac
   case "$executable" in
     "${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/mise}"/shims/* | \
       "${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/mise}"/command-wrappers/bin/*)
-      # A dispatcher can exist before its configured tool is installed.
+      # A user's own mise shim or wrapper can exist before its tool is installed.
       underlying=$(timeout --kill-after=2s 15 mise which "$provider") || return 1
       [[ -x $underlying ]]
       ;;
     *) return 0 ;;
   esac
 }
+provider_package() {
+  case "$1" in
+    claude) printf '%s\n' claude-code ;;
+    codex) printf '%s\n' openai-codex ;;
+    opencode) printf '%s\n' opencode ;;
+    grok) printf '%s\n' grok-cli ;;
+    *) return 1 ;;
+  esac
+}
+install_provider_cli() {
+  local provider=$1 package
+  package=$(provider_package "$provider") || return 1
+  if [[ $updating -eq 1 ]] && { [[ $needs_privilege -eq 0 ]] || ! sudo -n true 2>/dev/null; }; then
+    echo "$provider is missing. It was not installed because administrator permission was not already granted for this update." >&2
+    if command -v omarchy-install-ai-cli >/dev/null; then
+      echo "Install it with: omarchy-install-ai-cli $provider (or Install > AI > CLI)." >&2
+    else
+      echo "Install it with: omarchy-install-ai-cli $provider (or omarchy pkg add $package)." >&2
+    fi
+    return 0
+  fi
+  if command -v omarchy-install-ai-cli >/dev/null; then
+    if timeout --kill-after=5s 600 omarchy-install-ai-cli "$provider"; then
+      hash -r
+      if provider_ready "$provider"; then
+        return 0
+      fi
+    fi
+    echo "$provider could not be installed through Omarchy (omarchy-install-ai-cli $provider). Setup continues without it." >&2
+    echo "Install it later with: omarchy-install-ai-cli $provider (or Install > AI > CLI)." >&2
+    return 0
+  fi
+  if omarchy pkg add "$package"; then
+    hash -r
+    if provider_ready "$provider"; then
+      return 0
+    fi
+  fi
+  echo "$provider could not be installed (package $package). Setup continues without it." >&2
+  echo "Install it later with: omarchy-install-ai-cli $provider (or omarchy pkg add $package)." >&2
+  return 0
+}
 for provider in claude codex opencode grok; do
   if ! provider_ready "$provider"; then
-    if ! command -v mise >/dev/null; then
-      echo "Omarchy's mise tool manager is unavailable. Update Omarchy, then rerun ./install.sh." >&2
-      exit 1
-    fi
-    if ! command -v omarchy-mise-default-tools >/dev/null || ! omarchy-mise-default-tools declares "$provider"; then
-      echo "$provider is unavailable and is not an enabled Omarchy default tool. Reconcile your chosen provider setup, then rerun ./install.sh." >&2
-      exit 1
-    fi
-    timeout --kill-after=5s 300 mise install "$provider"
-    hash -r
-    if ! provider_ready "$provider"; then
-      echo "$provider is still unavailable. Reconcile Omarchy's default mise tools, start a fresh shell, then rerun ./install.sh." >&2
-      exit 1
-    fi
+    install_provider_cli "$provider"
   fi
 done
 install_cursor
@@ -906,18 +1374,31 @@ install_package lsof
 # tried only when administrator permission is already available (setup asks
 # up front; an update asks only for other changes), and a skip or failure is
 # reported while setup continues. groundwork-doctor names the fix until then.
+doctor_report_follows() {
+  # update-all passes --update --update-plugins and runs groundwork-doctor --brief
+  # at the end unless GROUNDWORK_SKIP_REPORTS disables closing reports.
+  [[ $updating -eq 1 && $update_plugins -eq 1 && ( -z ${GROUNDWORK_SKIP_REPORTS:-} || ${GROUNDWORK_SKIP_REPORTS:-} == 0 ) ]]
+}
 install_shellcheck() {
   command -v shellcheck >/dev/null && return 0
   if ! sudo -n true 2>/dev/null; then
     echo "shellcheck is missing. It was not installed because administrator permission was not already granted for this run." >&2
-    echo "Install it with: omarchy pkg aur add shellcheck-bin" >&2
+    if doctor_report_follows; then
+      echo "The host-tools report at the end of this update names the fix; or run groundwork-doctor." >&2
+    else
+      echo "Install it with: omarchy pkg aur add shellcheck-bin" >&2
+    fi
     return 0
   fi
   if omarchy pkg aur add shellcheck-bin && command -v shellcheck >/dev/null && shellcheck --version >/dev/null; then
     return 0
   fi
   echo "shellcheck could not be installed from the AUR (shellcheck-bin). Setup continues without it." >&2
-  echo "Install it later with: omarchy pkg aur add shellcheck-bin" >&2
+  if doctor_report_follows; then
+    echo "The host-tools report at the end of this update names the fix; or run groundwork-doctor." >&2
+  else
+    echo "Install it later with: omarchy pkg aur add shellcheck-bin" >&2
+  fi
 }
 install_shellcheck
 
@@ -1002,16 +1483,19 @@ if ! python3 "$root/scripts/groundwork-tmp.py" apply-scratch; then
   scratch_problem="A scratch root in omarchy.json was refused. Fix the message above and rerun."
 fi
 install_package herdr
-install_package tailscale
-if [[ $updating -eq 0 ]] || ! service_ready tailscaled; then
-  sudo systemctl enable --now tailscaled
+if [[ $with_tailscale -eq 1 ]]; then
+  install_tailscale
+else
+  echo "Skipped Tailscale setup; any existing Tailscale install was left alone."
 fi
 
 # Omarchy owns Obsidian's package, theme, and launch shortcut. A new Bitwarden
-# desktop install uses Omarchy's bitwarden package when the feed has it, and
-# its ARM64 Flathub distribution otherwise. An existing native app or user
-# Flatpak is kept; moving the Flatpak to the package is only offered (decision
-# 0014). Sign-in remains user-owned, with no vault export in this repo.
+# desktop install uses Omarchy's bitwarden package when the feed has it and the
+# page-size and ownership checks pass. The user Flatpak is the fallback only
+# when the feed has no bitwarden package. An existing native app or user
+# Flatpak is kept, and that Flatpak is not updated while the feed has the
+# package. Moving it is only offered (decision 0014). Sign-in remains
+# user-owned, with no vault export in this repo.
 # FreeTube is the same kind of gap. Checked 2026-10-24: freetube is absent
 # from Arch Linux, Arch Linux ARM, pkgs.omarchy.org/edge/aarch64, and ALARM's
 # prebuilt aur database. AUR freetube-bin is a PKGBUILD, and omarchy pkg add
@@ -1044,13 +1528,6 @@ ensure_user_flatpak() {
   fi
   flatpak --user info "$app" >/dev/null
 }
-# The bitwarden on PATH must be the package's own file. A user wrapper, for
-# example one that runs the Flatpak, does not count as the native app.
-bitwarden_package_command() {
-  local executable
-  executable=$(command -v bitwarden) || return 1
-  [[ $(pacman -Qoq "$executable" 2>/dev/null) == bitwarden ]]
-}
 # Keep Omarchy's bitwarden package only when it provides that command and every
 # ELF file it installed loads on this kernel's pages (the local-inference check).
 # A package this call added is dropped again when either check fails.
@@ -1065,7 +1542,7 @@ install_native_bitwarden() {
   fi
   hash -r
   if ! bitwarden_package_command; then
-    echo "Omarchy's bitwarden package did not put its bitwarden command first on PATH." >&2
+    echo "Omarchy's bitwarden package did not put its bitwarden-desktop command first on PATH." >&2
   elif python3 "$root/scripts/groundwork-update.py" check-package-alignment bitwarden; then
     return 0
   fi
@@ -1085,22 +1562,363 @@ install_native_bitwarden() {
 install_package obsidian
 install_package bitwarden-cli bw
 # Set when the package was tried and refused here, so this run does not offer it.
+# bitwarden_ready is 1 when a desktop Bitwarden this layer accepts is already here.
 bitwarden_native_failed=0
-if ! command -v bitwarden >/dev/null && ! bitwarden_flatpak_installed; then
-  if bitwarden_native_available; then
-    if ! install_native_bitwarden; then
-      bitwarden_native_failed=1
-      echo "Omarchy's bitwarden package is not usable here; installing the Bitwarden Flatpak instead." >&2
-      ensure_user_flatpak "$bitwarden_flatpak"
-    fi
+bitwarden_ready=0
+if bitwarden_command_present || bitwarden_flatpak_installed; then
+  bitwarden_ready=1
+elif bitwarden_native_available; then
+  if install_native_bitwarden; then
+    bitwarden_ready=1
   else
-    ensure_user_flatpak "$bitwarden_flatpak"
+    bitwarden_native_failed=1
+    echo "Omarchy's bitwarden package is not usable here. The user Flatpak is installed only when the feed has no bitwarden package, so Bitwarden desktop was not installed." >&2
   fi
+elif bitwarden_in_feed; then
+  # The feed still has a version this kernel already refused. Stay quiet and
+  # leave the Flatpak uninstalled until that version changes.
+  bitwarden_native_failed=1
+elif bitwarden_feed_absent; then
+  # A failing fallback install stops setup, as it did when the Flatpak was the
+  # only desktop path. set -e exits on that failure.
+  ensure_user_flatpak "$bitwarden_flatpak"
+  bitwarden_ready=1
+else
+  bitwarden_native_failed=1
+  echo "pacman -Si bitwarden could not be read, so the user Flatpak was not installed. Rerun ./install.sh once that query succeeds." >&2
 fi
 freetube_ready=1
 if ! ensure_user_flatpak io.freetubeapp.FreeTube; then
   freetube_ready=0
   echo "FreeTube could not be installed. Setup continues. Resolve the Flatpak error and rerun ./install.sh." >&2
+fi
+
+# EasyEffects equalizer (decision 0024). On by default. No ~/.config/easyeffects
+# files are written: the empty upstream pipeline stays flat. The user unit is
+# enabled for the next graphical login and is not started during apply.
+install_easyeffects() {
+  local reload_ok=0 enable_ok=0
+  install_package easyeffects
+  if [[ $updating -eq 0 ]] || ! easyeffects_plugins_present; then
+    omarchy pkg add lsp-plugins-lv2
+    if ! easyeffects_plugins_present; then
+      echo "lsp-plugins-lv2 is still unavailable after omarchy pkg add. The helper may skip packages absent from the current feed." >&2
+      echo "Update Omarchy and its package feed, resolve the package error, then rerun ./install.sh." >&2
+      exit 1
+    fi
+  fi
+  easyeffects_refuse_whitespace_path
+  mkdir -p -- "$easyeffects_unit_dir"
+  if [[ -L $easyeffects_unit ]]; then
+    echo "Refusing to replace a symlink: $easyeffects_unit" >&2
+    echo "Move that symlink aside, then rerun ./install.sh." >&2
+    exit 1
+  fi
+  if [[ -e $easyeffects_unit && ! -f $easyeffects_unit ]]; then
+    echo "Refusing to replace $easyeffects_unit because it is not a regular file." >&2
+    echo "Move it aside, then rerun ./install.sh." >&2
+    exit 1
+  fi
+  # A file at our unit name that this layer did not write stays put. Enabling
+  # it could start something else at the next login.
+  if [[ -f $easyeffects_unit ]] && ! easyeffects_unit_current && ! easyeffects_unit_owned; then
+    echo "Leaving $easyeffects_unit alone because Groundwork did not write it." >&2
+    echo "Move that file aside if you want Groundwork to enable EasyEffects, then rerun ./install.sh." >&2
+    exit 1
+  fi
+  if ! easyeffects_unit_current; then
+    if [[ -e $easyeffects_unit ]]; then
+      mv --backup=numbered -- "$easyeffects_unit" "${easyeffects_unit}.bak-omarchy-groundwork"
+      echo "Backed up $easyeffects_unit as ${easyeffects_unit}.bak-omarchy-groundwork (or a numbered predecessor)."
+    fi
+    cp -- "$easyeffects_unit_src" "$easyeffects_unit"
+  fi
+  # Enable only. start, --now, and try-restart would insert filters into a live
+  # session, or launch a process with no display. The unit starts at the next
+  # graphical login. A failed reload or enable is recorded so the next run
+  # finishes the enable after the file already matches.
+  if systemctl --user daemon-reload; then
+    reload_ok=1
+  fi
+  if systemctl --user enable "$easyeffects_unit_name"; then
+    enable_ok=1
+  fi
+  if [[ $reload_ok -eq 1 && $enable_ok -eq 1 ]]; then
+    easyeffects_clear_enable_needed
+    echo "EasyEffects is installed. Its user service $easyeffects_unit_name is enabled and starts at the next desktop login. The default pipeline is empty, so sound stays uncolored until you add a preset. Open it from Super+Space. Per-output presets: docs/apps.md#easyeffects"
+  else
+    easyeffects_mark_enable_needed
+    echo "EasyEffects is installed. Its user service is not enabled yet. From a desktop login, run:" >&2
+    echo "  systemctl --user daemon-reload" >&2
+    echo "  systemctl --user enable $easyeffects_unit_name" >&2
+    echo "The next ./install.sh or update-all retries this enable." >&2
+  fi
+}
+if [[ $with_easyeffects -eq 1 ]]; then
+  install_easyeffects
+else
+  echo "Skipped EasyEffects setup; any existing EasyEffects install and service were left alone."
+fi
+
+# Antigravity CLI and desktop (issue 162). On by default. agy comes from
+# Omarchy's omarchy-install-ai-cli when that command exists, otherwise from
+# the antigravity-cli package. When Omarchy's mise tools declare agy, that
+# install is used instead. The desktop package is installed without launching
+# it. Both are checked with decision 0018's LOAD rule on aarch64 ELF files.
+# A failure is remembered like Bitwarden. A desktop failure does not drop a
+# passing agy and does not skip the T3 Code pin. --without-antigravity does
+# not call this, so an existing install, settings entry, and binding stay.
+agy_added=0
+desktop_added=0
+agy_resolved_path() {
+  local executable resolved
+  executable=$(command -v agy) || return 1
+  resolved=$(readlink -f -- "$executable") || return 1
+  [[ $resolved == /* && $resolved != *$'\n'* && -f $resolved && ! -L $resolved ]] || return 1
+  printf '%s\n' "$resolved"
+}
+agy_package_path() {
+  local resolved owner
+  resolved=$(agy_resolved_path) || return 1
+  owner=$(pacman -Qoq "$resolved" 2>/dev/null) || return 1
+  [[ $owner == antigravity-cli ]] || return 1
+  printf '%s\n' "$resolved"
+}
+antigravity_resolved_path() {
+  local executable resolved
+  executable=$(command -v antigravity) || return 1
+  resolved=$(readlink -f -- "$executable") || return 1
+  [[ $resolved == /* && $resolved != *$'\n'* && -f $resolved && ! -L $resolved ]] || return 1
+  printf '%s\n' "$resolved"
+}
+antigravity_package_path() {
+  local resolved owner
+  resolved=$(antigravity_resolved_path) || return 1
+  owner=$(pacman -Qoq "$resolved" 2>/dev/null) || return 1
+  [[ $owner == antigravity ]] || return 1
+  printf '%s\n' "$resolved"
+}
+install_agy_command() {
+  local had=0
+  if pacman -Q antigravity-cli >/dev/null 2>&1; then
+    had=1
+  fi
+  if command -v omarchy-mise-default-tools >/dev/null && omarchy-mise-default-tools declares agy; then
+    if ! command -v mise >/dev/null; then
+      echo "Omarchy's mise tool manager is unavailable, so agy was not installed. Update Omarchy, then rerun ./install.sh." >&2
+      return 1
+    fi
+    if ! timeout --kill-after=5s 300 mise install agy; then
+      echo "mise install agy failed." >&2
+      return 1
+    fi
+    hash -r
+  elif command -v omarchy-install-ai-cli >/dev/null; then
+    if ! timeout --kill-after=5s 600 omarchy-install-ai-cli agy; then
+      echo "omarchy-install-ai-cli agy failed." >&2
+      return 1
+    fi
+    hash -r
+  elif ! omarchy pkg add antigravity-cli; then
+    echo "omarchy pkg add antigravity-cli failed." >&2
+    return 1
+  else
+    hash -r
+  fi
+  if ! provider_ready agy; then
+    echo "agy is still unavailable after install." >&2
+    return 1
+  fi
+  if [[ $had -eq 0 ]] && pacman -Q antigravity-cli >/dev/null 2>&1; then
+    agy_added=1
+  fi
+}
+install_antigravity_desktop_command() {
+  local had=0
+  if pacman -Q antigravity >/dev/null 2>&1; then
+    had=1
+  fi
+  if command -v omarchy-pkg-add-curated >/dev/null; then
+    if ! omarchy-pkg-add-curated antigravity; then
+      echo "omarchy-pkg-add-curated antigravity failed." >&2
+      return 1
+    fi
+  elif ! omarchy pkg add antigravity; then
+    echo "omarchy pkg add antigravity failed." >&2
+    return 1
+  fi
+  hash -r
+  if ! command -v antigravity >/dev/null; then
+    echo "antigravity is still unavailable after install." >&2
+    return 1
+  fi
+  if [[ $had -eq 0 ]] && pacman -Q antigravity >/dev/null 2>&1; then
+    desktop_added=1
+  fi
+}
+reject_added_antigravity_package() {
+  local package=$1 added=$2 version
+  if version=$(python3 "$root/scripts/groundwork-update.py" reject-package "$package"); then
+    echo "Remembered $package $version as unusable on this kernel's pages. Setup will not try that version again until the feed has another." >&2
+  fi
+  if [[ $added -eq 1 ]]; then
+    if omarchy pkg drop "$package"; then
+      echo "Removed the $package package this run had added." >&2
+    else
+      echo "Could not remove the $package package this run added. Remove it with: omarchy pkg drop $package" >&2
+    fi
+    hash -r
+  fi
+}
+install_antigravity() {
+  local binary="" desktop_binary="" cli_ok=0 desktop_ok=0 bind_status=0
+  local merge_status=0 merge_report=""
+  if provider_ready agy; then
+    if ! agy_package_path >/dev/null; then
+      echo "agy is already installed at $(command -v agy), so the antigravity-cli package was not installed."
+    fi
+  elif python3 "$root/scripts/groundwork-update.py" package-rejected antigravity-cli; then
+    echo "antigravity-cli already failed its page-size check on this kernel. Setup will not try it again until the feed has another version." >&2
+  elif ! install_agy_command; then
+    echo "agy was not installed." >&2
+    exit 1
+  fi
+  if binary=$(agy_package_path); then
+    if python3 "$root/scripts/groundwork-update.py" check-package-pages antigravity-cli; then
+      cli_ok=1
+    else
+      reject_added_antigravity_package antigravity-cli "$agy_added"
+      binary=""
+    fi
+  elif provider_ready agy; then
+    echo "agy is not pacman package antigravity-cli, so T3 Code's Antigravity binaryPath was not set."
+    if binary=$(agy_resolved_path); then
+      python3 "$root/scripts/groundwork-update.py" check-elf-pages "$binary" || true
+    fi
+    binary=""
+  fi
+  if command -v antigravity >/dev/null; then
+    if ! antigravity_package_path >/dev/null; then
+      echo "antigravity is already installed at $(command -v antigravity), so the antigravity package was not installed."
+    fi
+  elif python3 "$root/scripts/groundwork-update.py" package-rejected antigravity; then
+    echo "antigravity already failed its page-size check on this kernel. Setup will not try it again until the feed has another version." >&2
+  elif ! install_antigravity_desktop_command; then
+    echo "Antigravity Desktop was not installed. A passing agy and the T3 Code provider are not affected." >&2
+  fi
+  if desktop_binary=$(antigravity_package_path); then
+    if python3 "$root/scripts/groundwork-update.py" check-package-pages antigravity; then
+      desktop_ok=1
+    else
+      reject_added_antigravity_package antigravity "$desktop_added"
+      echo "Antigravity Desktop cannot be mapped on this kernel's pages. agy and the T3 Code provider are not affected." >&2
+    fi
+  elif desktop_binary=$(antigravity_resolved_path); then
+    if python3 "$root/scripts/groundwork-update.py" check-elf-pages "$desktop_binary"; then
+      desktop_ok=1
+    else
+      echo "Antigravity Desktop cannot be mapped on this kernel's pages, so its key binding was not added." >&2
+    fi
+  fi
+  if [[ $cli_ok -eq 1 && -n $binary ]]; then
+    # stdout is added, already-present, already-present pinned, or left-untouched.
+    # The pinned sentence is true only for added, or for an existing instance
+    # that is already enabled at this agy. The settings file is not printed.
+    # A nonzero status is a refused path or a failed write: stop before the
+    # desktop binding. left-untouched is exit 0; its warning is already on
+    # stderr, and setup continues without the pin sentence.
+    merge_status=0
+    merge_report=$(python3 "$root/scripts/groundwork-antigravity.py" merge-settings "$binary") || merge_status=$?
+    if [[ $merge_status -ne 0 ]]; then
+      echo "T3 Code's Antigravity provider was not pinned. Fix the message above, then rerun ./install.sh or update-all." >&2
+      exit 1
+    elif [[ $merge_report == added || $merge_report == 'already-present pinned' ]]; then
+      echo "agy is installed. T3 Code's Antigravity provider is enabled with binaryPath pinned to that agy. Sign in from T3 Code: Settings, Providers, Antigravity, Sign in. See docs/apps/antigravity.md."
+    elif [[ $merge_report == already-present ]]; then
+      echo "agy is installed. T3 Code already has an Antigravity provider entry, so settings.json was left unchanged."
+    fi
+  fi
+  if [[ $desktop_ok -eq 1 ]]; then
+    # 0 and 10 mean the dofile line is in the regular bindings.lua. 11 means
+    # it is not, including a symlink that was left unedited.
+    bind_status=0
+    python3 "$root/scripts/groundwork-antigravity.py" bind || bind_status=$?
+    if [[ $bind_status -eq 0 || $bind_status -eq 10 ]]; then
+      [[ $bind_status -ne 10 ]] || antigravity_bound=1
+      echo "Antigravity Desktop is installed. Open it from the app launcher. Super+Shift+V focuses it after Hyprland loads the binding."
+    else
+      echo "Antigravity Desktop is installed. Its key binding was not applied." >&2
+    fi
+  else
+    python3 "$root/scripts/groundwork-antigravity.py" unbind || true
+  fi
+}
+if [[ $with_antigravity -eq 1 ]]; then
+  install_antigravity
+else
+  echo "Skipped Antigravity setup; any existing agy, Antigravity Desktop, T3 Code provider, and key binding were left alone."
+fi
+
+# Rex server/CLI and Omarchy native desktop client little-arms (issue 164).
+# Superlogical's official install.sh detects Omarchy and adds its pacman repo
+# without performing a partial/full upgrade, so `omarchy update` keeps `rex` up
+# to date. `little-arms` ships in Omarchy's official `omarchy` pacman repo.
+rex_installer_url='https://pkgs.superlogical.com/rex/install.sh'
+install_rex() {
+  local rex_installer="" seed_report="" seed_status=0
+  if ! command -v rex >/dev/null; then
+    rex_installer=$(mktemp)
+    if ! curl --proto '=https' --proto-redir '=https' --tlsv1.2 --connect-timeout 10 --max-time 60 \
+      -fsSL -o "$rex_installer" "$rex_installer_url"; then
+      rm -f -- "$rex_installer"
+      echo "Could not download the Rex installer ($rex_installer_url). Check your network and rerun ./install.sh." >&2
+      exit 1
+    fi
+    if ! sh "$rex_installer" </dev/null; then
+      rm -f -- "$rex_installer"
+      echo "The Rex installer failed. Fix the message above and rerun ./install.sh." >&2
+      exit 1
+    fi
+    rm -f -- "$rex_installer"
+    if ! command -v rex >/dev/null; then
+      echo "rex is still unavailable after running $rex_installer_url." >&2
+      exit 1
+    fi
+  fi
+
+  if command -v systemctl >/dev/null && systemctl --user show-environment >/dev/null 2>&1; then
+    if ! systemctl --user is-enabled --quiet rex.socket 2>/dev/null &&
+      ! systemctl --user is-enabled --quiet rex.service 2>/dev/null; then
+      if ! rex server install </dev/null; then
+        echo "Rex user service could not be installed; run 'rex server install' once your systemd user session is active." >&2
+      fi
+    fi
+  else
+    echo "No active systemd user session; skipping 'rex server install'. Run 'rex server install' once your desktop session is active."
+  fi
+
+  if ! command -v little-arms >/dev/null; then
+    omarchy pkg add little-arms
+    if ! command -v little-arms >/dev/null; then
+      echo "little-arms is still unavailable after installing from the omarchy repository." >&2
+      exit 1
+    fi
+  fi
+
+  seed_report=$(python3 "$root/scripts/groundwork-rex.py" seed-config) || seed_status=$?
+  if [[ $seed_status -ne 0 ]]; then
+    echo "Rex default configuration (~/.config/rex/init.lua) could not be seeded. Fix the message above and rerun ./install.sh." >&2
+    exit 1
+  elif [[ $seed_report == seeded ]]; then
+    echo "Rex is installed with little-arms and a default ~/.config/rex/init.lua. See docs/apps/rex.md."
+  else
+    echo "Rex is installed with little-arms; existing ~/.config/rex/init.lua was left unchanged. See docs/apps/rex.md."
+  fi
+}
+if [[ $with_rex -eq 1 ]]; then
+  install_rex
+else
+  echo "Skipped Rex setup; any existing rex, little-arms, user service, and ~/.config/rex/init.lua were left alone."
 fi
 
 # Brave's release channel, through Omarchy. Brave Origin is a different browser
@@ -1113,9 +1931,9 @@ install_missing_brave
 # is the one Chromium's standalone lookup uses. No account state, profile
 # database, or forced-install policy is written. If Brave ignores the manifest,
 # that is reported from the machine; it is not fixed by forcing the extension.
-if command -v chromium >/dev/null; then
+if command -v chromium >/dev/null || brave_package_command; then
   if [[ $updating -eq 0 ]] || ! chromium_extension_current; then
-    # Chromium must traverse both directories even when setup uses umask 077.
+    # Chromium and Brave must traverse both directories even when setup uses umask 077.
     # Explicit modes also repair directories created by an earlier setup run.
     sudo install -d -m 755 "$chromium_dir" "$extension_dir"
     if ! sudo cmp -s "$extension_source" "$extension_dir/$bitwarden_extension"; then
@@ -1125,13 +1943,15 @@ if command -v chromium >/dev/null; then
   fi
   # Brave's brave-bin reads the same /usr/share/chromium/extensions manifest.
   # A Brave Flatpak or another brave command does not.
-  if brave_package_command; then
+  if command -v chromium >/dev/null && brave_package_command; then
     echo "Bitwarden's official extension is registered for Chromium and Brave. Restart each of them, approve it if prompted, and sign in in each profile."
+  elif brave_package_command; then
+    echo "Bitwarden's official extension is registered for Brave. Restart Brave, approve it if prompted, and sign in in each profile."
   else
     echo "Bitwarden's official extension is registered for Chromium. Restart Chromium, approve it if prompted, and sign in in each profile."
   fi
 else
-  echo "Chromium is unavailable; skipped its Bitwarden extension. Rerun setup after installing Chromium."
+  echo "Neither Chromium nor Brave is installed, so the Bitwarden extension was not registered. Google Chrome is not covered; install Bitwarden from the Chrome Web Store, or rerun setup after installing Brave."
 fi
 
 # T3 Code comes from Omarchy's installer (decision 0020), the self-updating
@@ -1264,6 +2084,21 @@ fi
 
 python3 "$root/scripts/seed-obsidian.py" "${GROUNDWORK_OBSIDIAN_VAULT:-$HOME/Documents/Obsidian/my_obsidian_vault}"
 
+# Remmina VNC client for controlling remote Macs over Tailscale (issue #173).
+# Both remmina and libvncserver ship in Arch Linux ARM extra (aarch64).
+install_remmina() {
+  install_package remmina
+  if [[ $updating -eq 0 ]] || ! remmina_vnc_lib_present; then
+    omarchy pkg add libvncserver
+    if ! remmina_vnc_lib_present; then
+      echo "libvncserver is still unavailable after omarchy pkg add. The helper may skip packages absent from the current feed." >&2
+      echo "Update Omarchy and its package feed, resolve the package error, then rerun ./install.sh." >&2
+      exit 1
+    fi
+  fi
+}
+install_remmina
+
 if [[ $with_screen_sharing -eq 1 ]]; then
   install_package wayvnc
   python3 "$root/scripts/groundwork-screen-share.py" configure
@@ -1291,6 +2126,12 @@ while IFS= read -r -d '' file; do
     if [[ $current == "$want" ]]; then
       continue
     fi
+  fi
+  # Same bytes as the template are this layer's file, not a foreign override.
+  # Remove the copy so stow can link the template. Do not back it up.
+  if cmp -s -- "$file" "$target"; then
+    rm -f -- "$target"
+    continue
   fi
   # Numbered backups preserve every previous override, even on rapid reruns.
   mv --backup=numbered "$target" "${target}.bak-omarchy-groundwork"
@@ -1609,12 +2450,29 @@ if [[ $with_local_inference -eq 1 ]]; then
   install_local_inference
 fi
 
+# One git-default exception (decision 0001): cap git grep at 4 threads. Agents run
+# many searches, and upstream starts one worker per core. The helper rewrites its
+# include when the text differs, and drops every stale grep-threads.gitconfig path.
+# A failure here is reported but does not stop setup.
+python3 "$root/scripts/groundwork-grep-threads.py" apply ||
+  echo "grep.threads was not set. Run groundwork-update after fixing the message above." >&2
+
 # Commit identity guard (decision 0017, groundwork-core/docs/commit-identity.md). User-level
 # hooks call the pinned core script in place, are enabled only in owned repositories via includeIf,
 # and Claude Code attribution is filled in only where unset. Opt out with
 # groundwork-commit-guard off. A failure here is reported but does not stop setup.
 python3 "$root/scripts/groundwork-commit-guard.py" apply --guard "$root/core/commit-guard/commit-identity-guard.sh" ||
   echo "The commit identity guard was not fully applied. Run groundwork-update after fixing the message above." >&2
+
+# Owner-routed GitHub HTTPS credentials and gh wrapper (issues #187, #191;
+# groundwork-core/git-credential). Calls core/git-credential/setup-github-https.sh
+# with --install-gh-wrapper ~/.local/state/omarchy/agent-accounts/bin (ahead of
+# mise installs, mise shims, ~/.local/bin, and /usr/bin on Omarchy PATH) only for
+# mapped accounts logged in to gh; skips unlogged-in accounts cleanly without
+# leaving the helper active for them or writing SSH-to-HTTPS insteadOf rewrites.
+# A failure here is reported and does not stop setup.
+python3 "$root/scripts/groundwork-git-credential.py" apply ||
+  echo "GitHub HTTPS credentials were not fully applied. Run groundwork-update after fixing the message above." >&2
 
 # Opt-in, per-user git-filter-repo for history purges. See docs/git-filter-repo.md. The helper
 # never needs root and never runs a history rewrite.
@@ -1683,7 +2541,8 @@ install_syncthing
 register_choices() {
   python3 "$root/scripts/groundwork-update.py" register "$root" "$with_keyd" "$with_screen_sharing" \
     "${GROUNDWORK_OBSIDIAN_VAULT:-$HOME/Documents/Obsidian/my_obsidian_vault}" "$with_blip" "$with_local_inference" \
-    "$declined_migrations" "$with_git_filter_repo" "$with_tmp_on_disk"
+    "$declined_migrations" "$with_git_filter_repo" "$with_tmp_on_disk" "$with_easyeffects" "$with_tailscale" \
+    "$with_antigravity" "$with_rex"
 }
 register_choices
 saved_declines=$declined_migrations
@@ -1810,7 +2669,7 @@ migrate_bitwarden_to_native() {
     echo "The Bitwarden Flatpak is running. Quit Bitwarden, then rerun ./install.sh --migrate-to-omarchy-installers. Nothing was changed." >&2
     return 1
   fi
-  if executable=$(command -v bitwarden) && ! bitwarden_package_command; then
+  if executable=$(bitwarden_foreign_command); then
     echo "$executable is not from Omarchy's bitwarden package, so the Bitwarden Flatpak was kept. Move that command aside, then rerun ./install.sh --migrate-to-omarchy-installers. Nothing was changed." >&2
     return 1
   fi
@@ -1828,7 +2687,7 @@ migrate_bitwarden_to_native() {
 if [[ $bitwarden_native_failed -eq 0 ]] && bitwarden_flatpak_installed && bitwarden_native_available; then
   offer_omarchy_migration bitwarden-flatpak "Bitwarden desktop" "the user Flatpak $bitwarden_flatpak" \
     "Omarchy's bitwarden package" \
-    "Migrating installs bitwarden with omarchy pkg add, as Omarchy's Install > Service > Bitwarden does, unless that package is already installed. It checks that the package's bitwarden command and ELF files work on this kernel, then runs flatpak --user uninstall $bitwarden_flatpak. Your vault stays in your Bitwarden account; sign in again in the new app. The Flatpak's local data in ~/.var/app/$bitwarden_flatpak is kept. To undo, run flatpak --user install flathub $bitwarden_flatpak and omarchy pkg drop bitwarden. Quit Bitwarden first." \
+    "Migrating installs bitwarden with omarchy pkg add, as Omarchy's Install > Service > Bitwarden does, unless that package is already installed. It checks that the package's bitwarden-desktop command and ELF files work on this kernel, then runs flatpak --user uninstall $bitwarden_flatpak. Your vault stays in your Bitwarden account; sign in again in the new app. The Flatpak's local data in ~/.var/app/$bitwarden_flatpak is kept. To undo, run flatpak --user install flathub $bitwarden_flatpak and omarchy pkg drop bitwarden. Quit Bitwarden first." \
     migrate_bitwarden_to_native
 fi
 migrate_brave_to_omarchy() {
@@ -1844,10 +2703,12 @@ migrate_brave_to_omarchy() {
   fi
   # The failed check already printed its one line, naming the default.
   [[ $brave_usable -eq 1 ]] || return 1
-  echo "Brave now uses Omarchy's brave-bin package. Chromium stays installed. The Flatpak and ~/.var/app/$brave_flatpak were kept. Import data at brave://settings/importData."
+  echo "Brave now uses Omarchy's brave-bin package. $(omarchy_base_browser_name) stays installed. The Flatpak and ~/.var/app/$brave_flatpak were kept. Import data at brave://settings/importData."
 }
 migrate_default_browser_to_brave() {
-  local current
+  local current base_id base_name
+  base_id=$(omarchy_base_browser_id)
+  base_name=$(omarchy_base_browser_name)
   if ! omarchy default browser brave; then
     echo "omarchy default browser brave failed, so the default browser was not changed. $(brave_default_sentence)" >&2
     return 1
@@ -1857,7 +2718,7 @@ migrate_default_browser_to_brave() {
     echo "omarchy default browser brave did not leave Brave as the default (the default is ${current:-unknown})." >&2
     return 1
   fi
-  echo "Brave is the default browser. Chromium stays installed. Web apps open in Brave; sign-ins that exist only in Chromium stay there. To switch back, run omarchy default browser chromium."
+  echo "Brave is the default browser. $base_name stays installed. Web apps open in Brave; sign-ins that exist only in $base_name stay there. To switch back, run omarchy default browser $base_id."
 }
 if brave_installer_supports && ! brave_package_command; then
   brave_current=
@@ -1874,24 +2735,24 @@ if brave_installer_supports && ! brave_package_command; then
   if [[ -n $brave_current ]]; then
     offer_omarchy_migration brave-flatpak "Brave" "$brave_current" \
       "omarchy-install-browser brave" \
-      "Migrating runs omarchy-install-browser brave, then checks that brave-bin's ELF files and a short launch work on this kernel. Chromium stays installed. The Flatpak and ~/.var/app/$brave_flatpak are kept. Import bookmarks and passwords at brave://settings/importData. To undo a package this run adds, run omarchy-remove-browser brave." \
+      "Migrating runs omarchy-install-browser brave, then checks that brave-bin's ELF files and a short launch work on this kernel. $(omarchy_base_browser_name) stays installed. The Flatpak and ~/.var/app/$brave_flatpak are kept. Import bookmarks and passwords at brave://settings/importData. To undo a package this run adds, run omarchy-remove-browser brave." \
       migrate_brave_to_omarchy
   fi
 fi
 # Default browser (decision 0015). The first time a brave-bin passes both
-# checks on this page size, and Chromium (Omarchy's own default) is still the
-# default or no default is set (groundwork-core docs/browser.md), Groundwork
-# runs omarchy default browser brave itself, unless that
-# move was declined before. After that a default the user picks is left alone,
-# and a Brave that is not the default is only offered.
+# checks on this page size, and Omarchy's shipped base browser (Chromium or
+# Google Chrome) is still the default or no default is set (groundwork-core
+# docs/browser.md), Groundwork runs omarchy default browser brave itself, unless
+# that move was declined before. After that a default the user picks is left
+# alone, and a Brave that is not the default is only offered.
 if [[ $brave_usable -eq 1 ]]; then
   if ! command -v omarchy-default-browser >/dev/null; then
-    echo "omarchy-default-browser, which omarchy default browser runs, is missing, so Brave was not made the default. Chromium stays the default." >&2
+    echo "omarchy-default-browser, which omarchy default browser runs, is missing, so Brave was not made the default. $(omarchy_base_browser_name) stays the default." >&2
   else
     brave_default=$(brave_current_default)
     if [[ $brave_default == brave ]]; then
       :
-    elif [[ $brave_first_acceptance -eq 1 && ( $brave_default == chromium || -z $brave_default ) ]] &&
+    elif [[ $brave_first_acceptance -eq 1 ]] && (is_omarchy_base_browser "$brave_default" || [[ -z $brave_default ]]) &&
       ! migration_declined default-browser-brave; then
       migrate_default_browser_to_brave || true
     else
@@ -1899,7 +2760,7 @@ if [[ $brave_usable -eq 1 ]]; then
       offer_omarchy_migration default-browser-brave "Brave" \
         "not the default browser (the default is $brave_default)" \
         "the default browser via omarchy default browser brave" \
-        "This runs omarchy default browser brave. Chromium stays installed. Web apps then open in Brave, and sign-ins that exist only in Chromium stay there. To undo, run omarchy default browser chromium. Import data at brave://settings/importData if you want it." \
+        "This runs omarchy default browser brave. $(omarchy_base_browser_name) stays installed. Web apps then open in Brave, and sign-ins that exist only in $(omarchy_base_browser_name) stay there. To undo, run omarchy default browser $(omarchy_base_browser_id). Import data at brave://settings/importData if you want it." \
         migrate_default_browser_to_brave
     fi
   fi
@@ -2106,23 +2967,53 @@ fi
 if [[ $updating -eq 0 && -n $syncthing_pending_note ]]; then
   echo "Not finished: $syncthing_pending_note" >&2
 fi
+# Storage defaults (decision 0023). Idempotent. A second run prints nothing
+# when discards, fstrim.timer, and the plocate drop-in are already set.
+# GROUNDWORK_STORAGE_APPLY lets the helper change a real
+# machine; without it the helper refuses.
+# $? inside `if !` is 0, so a failed apply would be reported as success.
+storage_status=0
+GROUNDWORK_STORAGE_APPLY=1 python3 "$root/scripts/groundwork-storage.py" apply || storage_status=$?
+if [[ $storage_status -ne 0 ]]; then
+  echo "Storage defaults were not fully applied. Fix the message above, then rerun groundwork-update." >&2
+  exit "$storage_status"
+fi
 if [[ $updating -eq 1 ]]; then
-  echo "Groundwork settings applied. Saved keyd, screen-sharing, Blip, local inference, and vault choices were preserved."
+  echo "Groundwork settings applied. Saved keyd, screen-sharing, Blip, local inference, EasyEffects, Tailscale, and vault choices were preserved."
   exit 0
 fi
-if [[ $freetube_ready -eq 1 ]]; then
-  echo "Trackpad configuration, T3 Code, Herdr, Tailscale, Obsidian, Bitwarden, and FreeTube are installed."
+tailscale_clause=""
+if [[ $with_tailscale -eq 1 ]]; then
+  tailscale_clause=", Tailscale"
+fi
+if [[ $freetube_ready -eq 1 && $bitwarden_ready -eq 1 ]]; then
+  echo "Trackpad configuration, T3 Code, Herdr${tailscale_clause}, Obsidian, Bitwarden, and FreeTube are installed."
+elif [[ $freetube_ready -eq 1 ]]; then
+  echo "Trackpad configuration, T3 Code, Herdr${tailscale_clause}, Obsidian, and FreeTube are installed."
+  echo "Bitwarden desktop was not installed."
+elif [[ $bitwarden_ready -eq 1 ]]; then
+  echo "Trackpad configuration, T3 Code, Herdr${tailscale_clause}, Obsidian, and Bitwarden are installed."
+  echo "FreeTube was not installed."
 else
-  echo "Trackpad configuration, T3 Code, Herdr, Tailscale, Obsidian, and Bitwarden are installed."
+  echo "Trackpad configuration, T3 Code, Herdr${tailscale_clause}, and Obsidian are installed."
+  echo "Bitwarden desktop was not installed."
   echo "FreeTube was not installed."
 fi
 if [[ $brave_usable -eq 1 ]]; then
-  echo "Brave is installed, and Chromium stays. See docs/apps.md."
+  echo "Brave is installed, and $(omarchy_base_browser_name) stays. See docs/apps.md."
 fi
 echo "Next time, run update-all for maintenance or groundwork-update for configuration only."
 echo "Open Obsidian with Super+Shift+O; finish vault, sync, and Bitwarden sign-in using docs/apps.md."
+if [[ $with_easyeffects -eq 1 ]]; then
+  echo "Open Easy Effects from Super+Space. Sound stays uncolored until you add a preset; per-output presets are in docs/apps.md#easyeffects."
+fi
 echo "Remote access still requires your sign-in and tailnet policy; see docs/remote-access.md."
-echo "Complete tailnet sign-in with: sudo tailscale up --timeout=5m"
-echo "After reviewing the tailnet policy, enable private SSH with: sudo tailscale set --ssh"
+if [[ $with_tailscale -eq 1 ]]; then
+  echo "After reviewing the tailnet policy, enable private SSH with: sudo tailscale set --ssh"
+fi
 echo "Verify the setup using the first-run checklist in README.md."
-echo "Git, SSH account settings, and Omarchy desktop bindings were left alone."
+if [[ $antigravity_bound -eq 1 ]]; then
+  echo "Git and SSH account settings were left alone. Desktop bindings added here are Super+F12 for remote passthrough and Super+Shift+V for Antigravity."
+else
+  echo "Git and SSH account settings were left alone. The desktop binding added here is Super+F12 for remote passthrough."
+fi

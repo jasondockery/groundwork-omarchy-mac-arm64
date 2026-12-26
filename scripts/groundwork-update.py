@@ -112,6 +112,9 @@ REPORTS = (
     ('Omarchy feed watch', 'omarchy-feed-watch.py', ('report', '--brief'), 60),
     ('PATH shadow check', 'groundwork-path-shadow.py', ('--brief',), 30),
     ('Disk report', 'groundwork-disk-report.py', ('--brief',), 15),
+    # The doctor also checks /tmp and the storage defaults. Storage probes it
+    # can signal share DOCTOR_SECONDS in groundwork-storage.py. A command that
+    # cannot be signalled is stopped with this deadline, and that report is discarded.
     ('Host tools check', 'groundwork-doctor.py', ('--brief',), 15),
 )
 # Set to anything but empty or 0 to skip all of them.
@@ -182,9 +185,19 @@ def verify_lock():
         raise UpdateError('Run ./install.sh or the installed update command; direct apply requires its transaction lock.') from error
 
 
+def owned_by_updater(path):
+    """True when path is a regular UTF-8 file containing MARKER."""
+    if path.is_symlink() or not path.is_file():
+        return False
+    try:
+        return MARKER in path.read_text(encoding='utf-8')
+    except (OSError, UnicodeDecodeError):
+        return False
+
+
 def atomic_write(path, content, mode=0o600, owned=False):
     private_parent(path)
-    if path.exists() and owned and MARKER not in path.read_text():
+    if path.exists() and owned and not owned_by_updater(path):
         raise UpdateError(f'An existing command belongs to another setup: {path}. Preserve it before installing this updater.')
     fd, temporary = tempfile.mkstemp(prefix=f'.{path.name}.', dir=path.parent)
     try:
@@ -215,6 +228,10 @@ def settings(required=True):
             or ('local_inference' in value and type(value['local_inference']) is not bool)
             or ('git_filter_repo' in value and type(value['git_filter_repo']) is not bool)
             or ('tmp_on_disk' in value and type(value['tmp_on_disk']) is not bool)
+            or ('easyeffects' in value and type(value['easyeffects']) is not bool)
+            or ('tailscale' in value and type(value['tailscale']) is not bool)
+            or ('antigravity' in value and type(value['antigravity']) is not bool)
+            or ('rex' in value and type(value['rex']) is not bool)
             or ('scratch_dirs' in value and not valid_scratch_dirs(value['scratch_dirs']))
             or ('declined_migrations' in value and not valid_migration_ids(value['declined_migrations']))):
         raise UpdateError(f'Invalid updater settings in {CONFIG}; preserve and repair that file before updating.')
@@ -288,6 +305,46 @@ def tmp_on_disk_enabled(value):
     return flag
 
 
+def easyeffects_enabled(value):
+    """Saved EasyEffects choice (decision 0024). On unless the machine saved false."""
+    if value is None or 'easyeffects' not in value:
+        return True
+    flag = value['easyeffects']
+    if type(flag) is not bool:
+        raise UpdateError(f'Invalid updater settings in {CONFIG}; preserve and repair that file before updating.')
+    return flag
+
+
+def tailscale_enabled(value):
+    """Saved Tailscale choice (decision 0025). On unless the machine saved false."""
+    if value is None or 'tailscale' not in value:
+        return True
+    flag = value['tailscale']
+    if type(flag) is not bool:
+        raise UpdateError(f'Invalid updater settings in {CONFIG}; preserve and repair that file before updating.')
+    return flag
+
+
+def antigravity_enabled(value):
+    """Saved Antigravity choice (issue 162). On unless the machine saved false."""
+    if value is None or 'antigravity' not in value:
+        return True
+    flag = value['antigravity']
+    if type(flag) is not bool:
+        raise UpdateError(f'Invalid updater settings in {CONFIG}; preserve and repair that file before updating.')
+    return flag
+
+
+def rex_enabled(value):
+    """Saved Rex choice (issue 164). On unless the machine saved false."""
+    if value is None or 'rex' not in value:
+        return True
+    flag = value['rex']
+    if type(flag) is not bool:
+        raise UpdateError(f'Invalid updater settings in {CONFIG}; preserve and repair that file before updating.')
+    return flag
+
+
 def valid_scratch_dirs(names):
     return (isinstance(names, list) and len(names) <= SCRATCH_DIRS_MAX
             and all(isinstance(name, str) and SCRATCH_DIR_NAME.fullmatch(name) for name in names))
@@ -316,13 +373,13 @@ def validate_registration(source):
     for path in [Path.home() / '.local/lib/groundwork/omarchy-update.py',
                  Path.home() / '.local/bin/groundwork-update', Path.home() / '.local/bin/update-all']:
         check_path(path)
-        if path.exists() and (not path.is_file() or MARKER not in path.read_text()):
+        if path.exists() and not owned_by_updater(path):
             raise UpdateError(f'An existing command belongs to another setup: {path}. Preserve it before installing this updater.')
     return previous
 
 
 def register(source, keyd, screen_sharing, vault, blip='0', local_inference='0', declined=None, git_filter_repo=None,
-             tmp_on_disk=None):
+             tmp_on_disk=None, easyeffects=None, tailscale=None, antigravity=None, rex=None):
     source = Path(source).resolve()
     previous = validate_registration(source)
     if blip not in ('0', '1'):
@@ -333,6 +390,14 @@ def register(source, keyd, screen_sharing, vault, blip='0', local_inference='0',
         raise UpdateError('git-filter-repo choice must be 0 or 1.')
     if tmp_on_disk not in (None, '0', '1'):
         raise UpdateError('/tmp on disk choice must be 0 or 1.')
+    if easyeffects not in (None, '0', '1'):
+        raise UpdateError('EasyEffects choice must be 0 or 1.')
+    if tailscale not in (None, '0', '1'):
+        raise UpdateError('Tailscale choice must be 0 or 1.')
+    if antigravity not in (None, '0', '1'):
+        raise UpdateError('Antigravity choice must be 0 or 1.')
+    if rex not in (None, '0', '1'):
+        raise UpdateError('Rex choice must be 0 or 1.')
     value = dict(previous or {}, schema=1, source=str(source), keyd=keyd == '1',
                  screen_sharing=screen_sharing == '1', obsidian_vault=vault, blip=blip == '1',
                  local_inference=local_inference == '1')
@@ -344,6 +409,26 @@ def register(source, keyd, screen_sharing, vault, blip='0', local_inference='0',
         value.pop('tmp_on_disk', None)
     elif tmp_on_disk == '0':
         value['tmp_on_disk'] = False
+    # On is the default, so only an opt-out is saved (decision 0024).
+    if easyeffects == '1':
+        value.pop('easyeffects', None)
+    elif easyeffects == '0':
+        value['easyeffects'] = False
+    # On is the default, so only an opt-out is saved (decision 0025).
+    if tailscale == '1':
+        value.pop('tailscale', None)
+    elif tailscale == '0':
+        value['tailscale'] = False
+    # On is the default, so only an opt-out is saved (issue 162).
+    if antigravity == '1':
+        value.pop('antigravity', None)
+    elif antigravity == '0':
+        value['antigravity'] = False
+    # On is the default, so only an opt-out is saved (issue 164).
+    if rex == '1':
+        value.pop('rex', None)
+    elif rex == '0':
+        value['rex'] = False
     if declined is not None:
         names = parse_declined_migrations(declined)
         if names:
@@ -379,15 +464,9 @@ def register_launcher(name, runner):
     command = Path.home() / '.local/bin' / name
     interpreter, script = runner
     check_path(command.parent)
-    # A symlink, directory or other non-regular file, or a regular file without
-    # the marker (text or binary), belongs to someone else.
-    foreign = command.is_symlink() or (command.exists() and not command.is_file())
-    if not foreign and command.is_file():
-        try:
-            foreign = MARKER.encode() not in command.read_bytes()
-        except OSError:
-            foreign = True
-    if foreign:
+    # A symlink, directory or other non-regular file, or a regular file that is
+    # not valid UTF-8 with the marker, belongs to someone else.
+    if (command.exists() or command.is_symlink()) and not owned_by_updater(command):
         print(f'{command} belongs to another setup and was left alone. '
               f'Run {interpreter} {shlex.quote(str(script))} instead.', file=sys.stderr)
         return
@@ -396,7 +475,8 @@ def register_launcher(name, runner):
     atomic_write(command, launcher, 0o755, owned=True)
 
 
-MARKERS = {'ufw-screen-share-rule', 'syncthing-pending', 't3-cli-switched'}
+MARKERS = {'ufw-screen-share-rule', 'syncthing-pending', 't3-cli-switched',
+           'easyeffects-enable-needed', 'easyeffects-restart-needed'}
 STOP_SIGNALS = {signal.SIGINT, signal.SIGTERM, signal.SIGHUP}
 
 
@@ -1143,6 +1223,64 @@ def elf_machine(path):
     return int.from_bytes(header[18:20], 'little' if header[5] == 1 else 'big')
 
 
+def aarch64_elf_page_problem(path, page):
+    """Reason one file cannot be mapped with `page`-sized pages, 'skip', or None.
+
+    'skip' means the file is not an aarch64 ELF (another architecture, or not
+    ELF). Aarch64 files use decision 0018's t3_load_segment_mappable. No LOAD
+    segment is a refusal.
+    """
+    path = Path(path)
+    if path.is_symlink() or not path.is_file():
+        return 'skip'
+    try:
+        machine = elf_machine(path)
+    except OSError as error:
+        return f'Could not read {path} ({error}).'
+    if machine != EM_AARCH64:
+        return 'skip'
+    if not shutil.which('readelf'):
+        return (f'readelf is missing, so {path} cannot be checked for {page // 1024} KiB pages. '
+                'Install binutils.')
+    try:
+        segments = load_segments(path)
+    except UpdateError as error:
+        return f'Could not read LOAD segments for {path} ({error}).'
+    if not segments or not all(t3_load_segment_mappable(*segment, page) for segment in segments):
+        return f'{path} cannot be mapped on {page // 1024} KiB pages.'
+    return None
+
+
+def package_page_problem(package, page=None):
+    """Reason a package's aarch64 ELF files cannot be mapped here, or None.
+
+    Issue 162 applies decision 0018's t3_load_segment_mappable to every
+    EM_AARCH64 ELF `pacman -Qlq` lists. Other machines' ELF files are skipped.
+    A package with no aarch64 ELF is a refusal. There is no smoke launch and
+    no other arm64 build, so a failure is remembered and a package this run
+    added is removed, the same handling as Bitwarden. The strict p_align rule
+    stays in package_alignment_problem.
+    """
+    page = page_size() if page is None else page
+    try:
+        listed = run(['pacman', '-Qlq', package], deadline=60)
+    except (UpdateError, OSError) as error:
+        return f'Could not list the files of {package} ({error}).'
+    checked = 0
+    for line in listed.splitlines():
+        if not line or line.endswith('/'):
+            continue
+        problem = aarch64_elf_page_problem(line, page)
+        if problem == 'skip':
+            continue
+        if problem:
+            return problem
+        checked += 1
+    if not checked:
+        return f'{package} installed no aarch64 ELF file, so it was not shown to start on this kernel.'
+    return None
+
+
 def misaligned_elf_files(root, page, main='t3code'):
     """Return every aarch64 ELF file under root with a LOAD segment that cannot be mapped with page.
 
@@ -1173,6 +1311,40 @@ def rejected_t3_path():
 def rejected_bitwarden_path():
     """Bitwarden package versions that failed setup's checks, by page size."""
     return STATE / 'bitwarden-rejected.json'
+
+
+# Packages whose aarch64 ELF files are checked with decision 0018's LOAD rule
+# (issue 162). The names are fixed so a caller cannot point the check at an
+# arbitrary package.
+ANTIGRAVITY_PACKAGES = ('antigravity-cli', 'antigravity')
+
+
+def rejected_antigravity_path(package):
+    """Versions of one Antigravity package that failed the page check, by page size."""
+    if package not in ANTIGRAVITY_PACKAGES:
+        raise UpdateError(f'Unknown package {package}.')
+    return STATE / f'{package}-rejected.json'
+
+
+def installed_or_feed_version(package):
+    """Installed version of `package`, else the sync database's version, else None."""
+    if package not in ANTIGRAVITY_PACKAGES:
+        raise UpdateError(f'Unknown package {package}.')
+    try:
+        fields = run(['pacman', '-Q', package], deadline=30).split()
+        if len(fields) == 2 and fields[0] == package:
+            return fields[1]
+    except (UpdateError, OSError):
+        pass
+    try:
+        text = run(['pacman', '-Si', package], deadline=30, extra_env={'LC_ALL': 'C'})
+    except (UpdateError, OSError):
+        return None
+    for line in text.splitlines():
+        key, _, value = line.partition(':')
+        if key.strip() == 'Version' and value.strip():
+            return value.strip()
+    return None
 
 
 def rejected_versions(path, page):
@@ -1259,6 +1431,41 @@ def reject_t3(page, version, reason):
 
 
 
+def bitwarden_sync_info():
+    """(present, version) from `pacman -Si bitwarden`.
+
+    present is True when the command succeeds, False when pacman reports the
+    package absent, and None when the query is unknown. Absence is the same
+    split as `pacman_si` in omarchy-feed-watch.py: the failure text contains
+    "was not found" and does not contain "does not exist". `run` appends
+    pacman's stderr to UpdateError. `LC_ALL=C` asks for the English `Version`
+    field. A successful command whose label is not that English word still
+    counts as present: a translated label is not a missing package.
+    """
+    try:
+        text = run(['pacman', '-Si', 'bitwarden'], deadline=30, extra_env={'LC_ALL': 'C'})
+    except (UpdateError, OSError) as error:
+        detail = str(error)
+        if 'was not found' in detail and 'does not exist' not in detail:
+            return False, None
+        return None, None
+    version = None
+    for line in text.splitlines():
+        key, _, value = line.partition(':')
+        if key.strip() == 'Version' and value.strip():
+            version = value.strip()
+            break
+    return True, version
+
+
+def bitwarden_feed_version():
+    """The version `pacman -Si bitwarden` offers, or None when it cannot be read.
+
+    None does not mean the feed lacks the package. Use `bitwarden_sync_info`.
+    """
+    return bitwarden_sync_info()[1]
+
+
 def bitwarden_version():
     """Installed bitwarden version, else the one the sync database offers, else None.
 
@@ -1270,25 +1477,38 @@ def bitwarden_version():
             return fields[1]
     except (UpdateError, OSError):
         pass
-    try:
-        for line in run(['pacman', '-Si', 'bitwarden'], deadline=30).splitlines():
-            key, _, value = line.partition(':')
-            if key.strip() == 'Version' and value.strip():
-                return value.strip()
-    except (UpdateError, OSError):
-        pass
-    return None
+    return bitwarden_feed_version()
+
+
+BITWARDEN_COMMANDS = ('bitwarden-desktop', 'bitwarden')
+
+
+def bitwarden_flatpak_maintained():
+    """True only while the user Flatpak is the fallback for a proven absence.
+
+    A `bitwarden-desktop` (or `bitwarden`) command the package owns, a feed
+    that has the package, or a query that did not prove the package absent
+    means update-all leaves that Flatpak alone. The move stays an offer.
+    Absence is `pacman -Si`'s "was not found" result, not every failed query
+    and not an English `Version` line.
+    """
+    if bitwarden_package_command():
+        return False
+    return bitwarden_sync_info()[0] is False
 
 
 def bitwarden_package_command():
-    """True only when Omarchy's bitwarden package owns the bitwarden on PATH."""
-    executable = shutil.which('bitwarden')
-    if not executable:
-        return False
-    try:
-        return run(['pacman', '-Qoq', executable], deadline=30) == 'bitwarden'
-    except (UpdateError, OSError):
-        return False
+    """True only when Omarchy's bitwarden package owns its desktop command on PATH."""
+    for name in BITWARDEN_COMMANDS:
+        executable = shutil.which(name)
+        if not executable:
+            continue
+        try:
+            if run(['pacman', '-Qoq', executable], deadline=30) == 'bitwarden':
+                return True
+        except (UpdateError, OSError):
+            continue
+    return False
 
 
 def rejected_brave_path():
@@ -1554,16 +1774,31 @@ def t3_last_good_dir():
     return STATE / 't3'
 
 
-def t3_appimage_version(name):
-    """The version in an AppImage file name (T3-Code-<version>[-arm64].AppImage), or None."""
-    if not T3_APPIMAGE_NAME.fullmatch(name or ''):
+def t3_appimage_stem(name):
+    """The stem of a T3 Code AppImage file name (without arch suffix), or None."""
+    if not isinstance(name, str) or not T3_APPIMAGE_NAME.fullmatch(name):
         return None
     stem = name[len('T3-Code-'):-len('.AppImage')]
     for arch in ('-arm64', '-aarch64'):
         if stem.endswith(arch):
             stem = stem[:-len(arch)]
             break
+    return stem
+
+
+def t3_appimage_version(name):
+    """The version in an AppImage file name (T3-Code-[Nightly-]<version>[-arm64].AppImage), or None."""
+    stem = t3_appimage_stem(name)
+    if not stem:
+        return None
+    if stem.startswith('Nightly-'):
+        stem = stem[len('Nightly-'):]
     return stem if T3_SEMVER.fullmatch(stem) else None
+
+
+def t3_is_nightly_appimage(name):
+    """True when `name` is an unversioned Nightly AppImage (T3-Code-Nightly[-arm64|-aarch64].AppImage)."""
+    return t3_appimage_stem(name) == 'Nightly'
 
 
 def t3_sha512(path):
@@ -1827,7 +2062,8 @@ def t3_check_pending(page, completed, warnings):
     name = info.get('fileName') if isinstance(info, dict) else None
     sha512 = info.get('sha512') if isinstance(info, dict) else None
     version = t3_appimage_version(name)
-    if not version or not isinstance(sha512, str):
+    is_nightly = version is None and t3_is_nightly_appimage(name)
+    if (not version and not is_nightly) or not isinstance(sha512, str) or not sha512.strip():
         warnings.append(f'T3 Code staged update not checked: {info_path} does not name a T3 Code AppImage and its sha512.')
         return
     staged = pending / name
@@ -1842,28 +2078,30 @@ def t3_check_pending(page, completed, warnings):
         for path in (staged, info_path):
             path.unlink(missing_ok=True)
 
-    if version in rejected_t3(page):
+    if version and version in rejected_t3(page):
         remove()
         print(f'T3 Code {version} was staged again and is still rejected on {page // 1024} KiB pages; '
               'removed it from the pending update.', flush=True)
         completed.append(f'T3 Code staged {version} removed (rejected)')
         return
-    print(f'Checking the staged T3 Code {version} for {page // 1024} KiB pages…', flush=True)
+    label = version or name
+    print(f'Checking the staged T3 Code {label} for {page // 1024} KiB pages…', flush=True)
     result = t3_check_appimage(staged, page, version=version, sha512=sha512)
+    reported = result.version or label
     if result.status == 'pass':
-        print(f'T3 Code {version} passed; T3 Code applies it when it quits.', flush=True)
-        completed.append(f'T3 Code staged {version} checked')
+        print(f'T3 Code {reported} passed; T3 Code applies it when it quits.', flush=True)
+        completed.append(f'T3 Code staged {reported} checked')
     elif result.status == 'reject':
-        print(t3_hold(page, version, result.reason, result.detail), flush=True)
+        print(t3_hold(page, result.version, result.reason, result.detail), flush=True)
         remove()
         print(f'Removed {staged.name} and update-info.json from {pending}.', flush=True)
-        completed.append(f'T3 Code staged {version} rejected and removed')
+        completed.append(f'T3 Code staged {reported} rejected and removed')
     elif result.sha512 is not None and sha512 != result.sha512:
         # A staged file that does not match its own record is never applied unchecked.
         remove()
-        warnings.append(f'T3 Code staged {version} did not match its sha512 and was removed; T3 Code downloads it again.')
+        warnings.append(f'T3 Code staged {reported} did not match its sha512 and was removed; T3 Code downloads it again.')
     else:
-        warnings.append(f'T3 Code staged {version} was not checked: {result.detail}. It stays staged, and '
+        warnings.append(f'T3 Code staged {reported} was not checked: {result.detail}. It stays staged, and '
                         'T3 Code applies it unchecked when it quits; rerun update-all before quitting T3 Code.')
 
 
@@ -1888,7 +2126,9 @@ def t3_install_checked(page, source, completed, warnings, exclude):
             key, _, value = line.partition(':')
             if key in ('version', 'path', 'sha512') and key not in fields:
                 fields[key] = value.strip().strip('\'"')
-        if fields.get('version') != version or t3_appimage_version(fields.get('path')) != version or not fields.get('sha512'):
+        path = fields.get('path')
+        valid_path = t3_appimage_version(path) == version or t3_is_nightly_appimage(path)
+        if fields.get('version') != version or not valid_path or not fields.get('sha512'):
             raise UpdateError(f'The {T3_FEED} of T3 Code {version} is not in the expected format.')
         print(f'Downloading T3 Code {version} to check it…', flush=True)
         with tempfile.TemporaryDirectory(prefix='groundwork-t3-download-', dir=t3_work_dir()) as directory:
@@ -2077,11 +2317,33 @@ def preflight(source):
     return git(source, 'rev-parse', 'HEAD'), branch, remote, merge
 
 
+def input_override_matches_template(target, expected):
+    """True when the installed file is the checkout link or the same bytes.
+
+    A copy that already matches the template is this layer's file. A different
+    file stays a local override.
+    """
+    try:
+        if target.is_symlink() and target.resolve() == expected.resolve():
+            return True
+        if target.is_file() and expected.is_file():
+            return target.read_bytes() == expected.read_bytes()
+    except OSError:
+        return False
+    return False
+
+
 def managed_files(value, source):
     target = Path.home() / '.config/hypr/input.lua'
     expected = source / 'packages/hypr/.config/hypr/input.lua'
-    if not target.is_symlink() or target.resolve() != expected.resolve():
+    if not input_override_matches_template(target, expected):
         raise UpdateError('The Hyprland input override no longer links to this checkout. Preserve your local override and reconcile it before updating.')
+    passthrough_expected = source / 'packages/hypr/.config/hypr/passthrough.lua'
+    passthrough_target = Path.home() / '.config/hypr/passthrough.lua'
+    if (passthrough_expected.is_file()
+            and (passthrough_target.exists() or passthrough_target.is_symlink())
+            and not input_override_matches_template(passthrough_target, passthrough_expected)):
+        raise UpdateError('The Hyprland passthrough override no longer links to this checkout. Preserve your local override and reconcile it before updating.')
     if value['keyd'] and value.get('keyd_sha256'):
         installed = KEYD_CONFIG
         allowed = {value['keyd_sha256']}
@@ -2096,8 +2358,10 @@ def managed_files(value, source):
 
 
 def interactive_terminal():
-    # Same pair omarchy plugin update uses before it will show a diff.
-    return os.isatty(0) and os.isatty(1)
+    # Require stdin, stdout, and stderr on a terminal: omarchy plugin update
+    # checks stdin and stdout, and run() attaches /dev/tty only when stdin
+    # and stderr are terminals.
+    return os.isatty(0) and os.isatty(1) and os.isatty(2)
 
 
 def plugin_is_listed(raw, plugin_id):
@@ -2243,12 +2507,13 @@ def run_reports(source):
             if text:
                 print(text, flush=True)
         if not spoke:
-            print('Reports: no Omarchy offers, PATH shadows, low disk space, missing host tools, or temp storage problems.', flush=True)
+            print('Reports: no Omarchy offers, PATH shadows, low disk space, missing host tools, temp storage problems, or storage defaults.', flush=True)
     except KeyboardInterrupt:
         report_note('Reports cancelled. The update itself had already finished.')
     except BrokenPipeError:
-        # The reader went away (for example `update-all | head`). Point stdout at
-        # /dev/null so Python's final flush does not exit 120.
+        # The output stream closed (for example during a resume-update hand-off
+        # from an older updater whose stdout was piped). Point stdout at /dev/null
+        # so Python's final flush does not exit 120.
         discard_stdout()
         report_note('Reports stopped: the output was closed. The update itself had already finished.')
     except Exception as error:  # noqa: BLE001 - reports never fail update-all
@@ -2343,6 +2608,11 @@ def finish_update(scope, source, before, candidate, candidate_ref, completed, wa
                 ('com.bitwarden.desktop', 'Bitwarden'),
                 ('io.freetubeapp.FreeTube', 'FreeTube'),
             ):
+                # While the package owns the command, the feed has bitwarden, or
+                # the query did not prove the package absent, do not update the
+                # Flatpak and do not record one.
+                if app == 'com.bitwarden.desktop' and not bitwarden_flatpak_maintained():
+                    continue
                 if app not in installed:
                     # A native Bitwarden desktop is the expected state, not a skip.
                     if app != 'com.bitwarden.desktop' or not bitwarden_package_command():
@@ -2427,9 +2697,83 @@ def resume_update(text):
     return 1 if result == 'completed_with_warnings' else 0
 
 
+PACMAN_QUERY_SECONDS = 15
+PACKAGE_NAME = re.compile(r'^[a-z0-9@_+][a-z0-9@._+-]*$')
+
+
+def pacman_fields(text):
+    """The first value of each field in `pacman -Si` or `-Qi` output, with wrapped lines joined.
+
+    pacman separates entries with a blank line, and `-Si` of a name in two repositories prints
+    both, so only the first entry is read.
+    """
+    fields, name = {}, None
+    for line in text.splitlines():
+        if not line.strip():
+            if fields:
+                break
+            continue
+        head, separator, rest = line.partition(' : ')
+        if separator and not line[:1].isspace() and head.strip():
+            name = head.strip()
+            fields.setdefault(name, rest.strip())
+        elif name and line[:1].isspace() and line.strip():
+            fields[name] += ' ' + line.strip()
+    return fields
+
+
+def ffmpeg_shadow_hint():
+    """Decision 0026: say how to repair the omarchy repo's ffmpeg shadowing Arch Linux ARM's.
+
+    Read-only pacman queries after `omarchy update` has failed. Returns text only when this
+    machine has that mismatch. It never installs anything, and a failing query returns None,
+    so it cannot change the error the caller is already raising.
+    """
+    def query(*args):
+        # pacman translates its field names; the C locale keeps them as parsed below.
+        return run(list(args), deadline=PACMAN_QUERY_SECONDS, extra_env={'LC_ALL': 'C'})
+    try:
+        first = pacman_fields(query('pacman', '-Si', 'ffmpeg'))
+        if first.get('Repository') != 'omarchy' or not first.get('Version'):
+            return None
+        extra = pacman_fields(query('pacman', '-Si', 'extra/ffmpeg'))
+        if not extra.get('Version') or int(query('vercmp', extra['Version'], first['Version']) or 0) <= 0:
+            return None
+        pins = [item for item in pacman_fields(query('pacman', '-Qi', 'ffmpeg')).get('Depends On', '').split()
+                if item.startswith('libplacebo.so=')]
+        provided = pacman_fields(query('pacman', '-Si', 'libplacebo')).get('Provides', '').split()
+        if not pins or not any(item.startswith('libplacebo.so=') for item in provided):
+            return None
+        if all(pin in provided for pin in pins):
+            return None
+        names = ['ffmpeg', 'libplacebo']
+        for name in pacman_fields(query('pacman', '-Qi', 'libplacebo')).get('Required By', '').split():
+            if name in names or not PACKAGE_NAME.match(name):
+                continue
+            try:
+                query('pacman', '-Si', f'extra/{name}')
+            except UpdateError:
+                continue
+            names.append(name)
+    except (UpdateError, OSError, ValueError):
+        return None
+    command = 'sudo pacman -S ' + ' '.join(f'extra/{name}' for name in names)
+    return (f"Hint: this looks like the ffmpeg problem in docs/decisions/0026-ffmpeg-from-alarm-on-apple-silicon.md. "
+            f"The omarchy repo's ffmpeg {first['Version']} is older than Arch Linux ARM's {extra['Version']} and needs "
+            f"{' '.join(pins)}, which the repository's libplacebo no longer provides. If the pacman error above names "
+            f"libplacebo and ffmpeg, run this yourself (it needs sudo and was not run here):\n  {command}\n"
+            "then rerun the same update-all command.")
+
+
 def update(scope, check=False):
     if platform.system() != 'Linux' or platform.machine() != 'aarch64' or not shutil.which('omarchy'):
         raise UpdateError('This updater requires Apple Silicon Omarchy. Use your platform entry point on other systems.')
+    if scope == 'all' and not check and not interactive_terminal():
+        raise UpdateError(
+            'update-all requires an interactive terminal (stdin, stdout, and stderr must all be a terminal; '
+            'piping or redirecting update-all counts as no interactive terminal) because omarchy update prompts '
+            'for confirmation. Rerun update-all in an interactive terminal without redirecting output.'
+        )
     with transaction() as lock:
         value = settings()
         source = Path(value['source'])
@@ -2445,6 +2789,7 @@ def update(scope, check=False):
         warnings = []
         try:
             print('Checking Groundwork repository updates…', flush=True)
+            # Keep the candidate ref isolated: --check and failed updates must not write refs/tags/*.
             git(source, 'fetch', '--no-tags', '--no-recurse-submodules', remote,
                 f'{merge}:{candidate_ref}', deadline=120)
             candidate = git(source, 'rev-parse', candidate_ref)
@@ -2459,7 +2804,13 @@ def update(scope, check=False):
                 return
             if scope == 'all':
                 print('Updating Omarchy through omarchy update…', flush=True)
-                run(['omarchy', 'update'], deadline=3600, capture=False)
+                try:
+                    run(['omarchy', 'update'], deadline=3600, capture=False)
+                except UpdateError:
+                    hint = ffmpeg_shadow_hint()
+                    if hint:
+                        print(hint, file=sys.stderr)
+                    raise
                 completed.append('Omarchy update command completed')
             if preflight(source) != (before, branch, remote, merge):
                 raise UpdateError('Checkout or upstream changed during the update. Retry after reviewing it.')
@@ -2593,6 +2944,33 @@ def main(args):
         reject_version(rejected_bitwarden_path(), page_size(), version)
         print(version)
         return 0
+    if args and args[0] == 'check-package-pages' and len(args) == 2 and args[1] in ANTIGRAVITY_PACKAGES:
+        problem = package_page_problem(args[1])
+        if problem:
+            print(problem, file=sys.stderr)
+            return 1
+        return 0
+    if args and args[0] == 'check-elf-pages' and len(args) == 2:
+        problem = aarch64_elf_page_problem(args[1], page_size())
+        if problem is None:
+            return 0
+        if problem == 'skip':
+            print(f'{args[1]} is not an aarch64 ELF, so it was not shown to map on this kernel.', file=sys.stderr)
+            return 1
+        print(problem, file=sys.stderr)
+        return 1
+    if args and args[0] == 'package-rejected' and len(args) == 2 and args[1] in ANTIGRAVITY_PACKAGES:
+        version = installed_or_feed_version(args[1])
+        remembered = rejected_versions(rejected_antigravity_path(args[1]), page_size())
+        return 0 if version and version in remembered else 1
+    if args and args[0] == 'reject-package' and len(args) == 2 and args[1] in ANTIGRAVITY_PACKAGES:
+        version = installed_or_feed_version(args[1])
+        if not version:
+            print(f'The {args[1]} version could not be read, so it was not remembered.', file=sys.stderr)
+            return 1
+        reject_version(rejected_antigravity_path(args[1]), page_size(), version)
+        print(version)
+        return 0
     if args and args[0] == 'check-elf-alignment' and len(args) == 2:
         problem = elf_alignment_problem(args[1])
         if problem == 'not-elf':
@@ -2617,6 +2995,10 @@ def main(args):
                  '--with-blip', '--without-blip', '--with-local-inference', '--without-local-inference',
                  '--with-git-filter-repo', '--without-git-filter-repo',
                  '--with-tmp-on-disk', '--without-tmp-on-disk',
+                 '--with-easyeffects', '--without-easyeffects',
+                 '--with-tailscale', '--without-tailscale',
+                 '--with-antigravity', '--without-antigravity',
+                 '--with-rex', '--without-rex',
                  '--migrate-to-omarchy-installers', '--keep-standalone-t3', '--update', '--help', '-h'}
         if any(option not in valid for option in options):
             print('Unknown setup argument; nothing changed.', file=sys.stderr)
@@ -2634,11 +3016,15 @@ def main(args):
                 or {'--with-blip', '--without-blip'} <= set(options)
                 or {'--with-local-inference', '--without-local-inference'} <= set(options)
                 or {'--with-git-filter-repo', '--without-git-filter-repo'} <= set(options)
-                or {'--with-tmp-on-disk', '--without-tmp-on-disk'} <= set(options)):
+                or {'--with-tmp-on-disk', '--without-tmp-on-disk'} <= set(options)
+                or {'--with-easyeffects', '--without-easyeffects'} <= set(options)
+                or {'--with-tailscale', '--without-tailscale'} <= set(options)
+                or {'--with-antigravity', '--without-antigravity'} <= set(options)
+                or {'--with-rex', '--without-rex'} <= set(options)):
             print('Choose only one option for each setup preference; nothing changed.', file=sys.stderr)
             return 64
         if '--help' in options or '-h' in options:
-            print('Usage: ./install.sh [--with-keyd|--without-keyd] [--with-screen-sharing|--without-screen-sharing] [--with-blip|--without-blip] [--with-local-inference|--without-local-inference] [--with-git-filter-repo|--without-git-filter-repo] [--with-tmp-on-disk|--without-tmp-on-disk] [--migrate-to-omarchy-installers] [--keep-standalone-t3]')
+            print('Usage: ./install.sh [--with-keyd|--without-keyd] [--with-screen-sharing|--without-screen-sharing] [--with-blip|--without-blip] [--with-local-inference|--without-local-inference] [--with-git-filter-repo|--without-git-filter-repo] [--with-tmp-on-disk|--without-tmp-on-disk] [--with-easyeffects|--without-easyeffects] [--with-tailscale|--without-tailscale] [--with-antigravity|--without-antigravity] [--with-rex|--without-rex] [--migrate-to-omarchy-installers] [--keep-standalone-t3]')
             print('Saved setup choices are reused. Explicit options change those choices.')
             print('--migrate-to-omarchy-installers moves apps installed another way to Omarchy\'s own installer, even after an earlier no. See docs/decisions/0014-offer-migration-to-omarchy-installers.md.')
             print('--keep-standalone-t3 undoes the automatic t3-cli switch: it points ~/.local/bin/t3 back at the standalone t3 CLI it replaced and saves t3-cli as declined. See docs/decisions/0020-t3-code-through-omarchy-installer.md.')
@@ -2646,6 +3032,10 @@ def main(args):
             print('Local inference is off unless --with-local-inference is set. --without-local-inference records that preference as off. See docs/local-inference.md for package and model removal.')
             print('git-filter-repo is off unless --with-git-filter-repo is set. It installs per user with mise, never with sudo. --without-git-filter-repo records that preference as off and leaves an installed copy alone. See docs/git-filter-repo.md.')
             print('/tmp on disk is on unless --without-tmp-on-disk is set: setup masks tmp.mount, and the next reboot puts /tmp on the root filesystem. --without-tmp-on-disk records that preference as off and leaves an existing mask alone. See docs/decisions/0022-tmp-on-disk.md.')
+            print('EasyEffects is on unless --without-easyeffects is set: setup installs easyeffects and lsp-plugins-lv2 and enables the user unit groundwork-easyeffects.service for the next desktop login. It does not start EasyEffects during setup. --without-easyeffects records that preference as off and leaves an existing install and user unit alone. See docs/decisions/0024-easyeffects-equalizer.md.')
+            print('Tailscale is on unless --without-tailscale is set: setup finishes it with Omarchy\'s service helpers. Sign-in stays a command you run yourself. Once this machine is signed in, setup sets the operator and enables Taildrop, the bar plugin, and the Admin Console app. --without-tailscale records that preference as off and leaves an existing install alone. See docs/decisions/0025-tailscale-omarchy-setup.md.')
+            print('Antigravity is on unless --without-antigravity is set: setup installs the agy CLI through omarchy-install-ai-cli and the antigravity desktop package without launching it, checks both for this kernel\'s pages, and pins T3 Code\'s Antigravity provider at the pacman-owned agy. --without-antigravity records that preference as off and leaves an existing install, provider entry, and key binding alone. See docs/apps/antigravity.md.')
+            print('Rex is on unless --without-rex is set: setup installs rex via Superlogical\'s Omarchy-aware installer, runs rex server install when systemd --user is active, installs little-arms from the omarchy repo, and seeds ~/.config/rex/init.lua when absent. --without-rex records that preference as off and leaves an existing install, user service, and config alone. See docs/apps/rex.md.')
             return 0
         if run(['uname', '-s']) != 'Linux' or run(['uname', '-m']) != 'aarch64' or not shutil.which('omarchy'):
             raise UpdateError('This layer requires Apple Silicon Omarchy.')
@@ -2677,21 +3067,38 @@ def main(args):
         if value:
             lines = [int(value['keyd']), int(value['screen_sharing']), value['obsidian_vault'],
                      int(blip_enabled(value)), int(local_inference_enabled(value))]
-            # A sixth line only when an offer was declined, git-filter-repo is on, or
-            # /tmp on disk is off, so older readers see five. The seventh line is
-            # git-filter-repo (1, or empty when off), the eighth /tmp on disk, only when off.
+            # A sixth line only when an offer was declined, git-filter-repo is on,
+            # /tmp on disk is off, EasyEffects is off, Tailscale is off,
+            # Antigravity is off, or Rex is off, so older readers see five. The
+            # seventh line is git-filter-repo (1, or empty when off), the eighth
+            # /tmp on disk (0 when off, empty when on), the ninth EasyEffects
+            # (0 when off, empty when on), the tenth Tailscale (0 when off, empty
+            # when on), the eleventh Antigravity (0 when off, empty when on),
+            # the twelfth Rex, only when off.
             declined = declined_migrations(value)
             gfr = git_filter_repo_enabled(value)
             tmp_off = not tmp_on_disk_enabled(value)
-            if declined or gfr or tmp_off:
+            easyeffects_off = not easyeffects_enabled(value)
+            tailscale_off = not tailscale_enabled(value)
+            antigravity_off = not antigravity_enabled(value)
+            rex_off = not rex_enabled(value)
+            if declined or gfr or tmp_off or easyeffects_off or tailscale_off or antigravity_off or rex_off:
                 lines.append(','.join(declined))
-            if gfr or tmp_off:
+            if gfr or tmp_off or easyeffects_off or tailscale_off or antigravity_off or rex_off:
                 lines.append(1 if gfr else '')
-            if tmp_off:
+            if tmp_off or easyeffects_off or tailscale_off or antigravity_off or rex_off:
+                lines.append(0 if tmp_off else '')
+            if easyeffects_off or tailscale_off or antigravity_off or rex_off:
+                lines.append(0 if easyeffects_off else '')
+            if tailscale_off or antigravity_off or rex_off:
+                lines.append(0 if tailscale_off else '')
+            if antigravity_off or rex_off:
+                lines.append(0 if antigravity_off else '')
+            if rex_off:
                 lines.append(0)
             print('\n'.join(str(line) for line in lines))
         return 0
-    if args and args[0] == 'register' and len(args) in (5, 6, 7, 8, 9, 10) and args[2] in ('0', '1') and args[3] in ('0', '1'):
+    if args and args[0] == 'register' and len(args) in (5, 6, 7, 8, 9, 10, 11, 12, 13, 14) and args[2] in ('0', '1') and args[3] in ('0', '1'):
         if len(args) >= 6 and args[5] not in ('0', '1'):
             print('Invalid Blip choice; nothing changed.', file=sys.stderr)
             return 64
@@ -2704,6 +3111,18 @@ def main(args):
         if len(args) >= 10 and args[9] not in ('0', '1'):
             print('Invalid /tmp on disk choice; nothing changed.', file=sys.stderr)
             return 64
+        if len(args) >= 11 and args[10] not in ('0', '1'):
+            print('Invalid EasyEffects choice; nothing changed.', file=sys.stderr)
+            return 64
+        if len(args) >= 12 and args[11] not in ('0', '1'):
+            print('Invalid Tailscale choice; nothing changed.', file=sys.stderr)
+            return 64
+        if len(args) >= 13 and args[12] not in ('0', '1'):
+            print('Invalid Antigravity choice; nothing changed.', file=sys.stderr)
+            return 64
+        if len(args) >= 14 and args[13] not in ('0', '1'):
+            print('Invalid Rex choice; nothing changed.', file=sys.stderr)
+            return 64
         register(*args[1:])
         return 0
     if not args or args[0] not in ('all', 'layer'):
@@ -2714,10 +3133,11 @@ def main(args):
         print(f'Usage: {"update-all" if scope == "all" else "groundwork-update"} [--check]')
         print('Synchronize and apply this Groundwork layer using saved setup choices.')
         if scope == 'all':
-            print('Also run omarchy update, update listed Omarchy shell plugins, check T3 Code\'s staged and installed builds on kernels with pages larger than 4 KiB, and update the installed Bitwarden and FreeTube user Flatpaks.')
+            print('Also run omarchy update, update listed Omarchy shell plugins, check T3 Code\'s staged and installed builds on kernels with pages larger than 4 KiB, and update the installed FreeTube user Flatpak. A Bitwarden user Flatpak is updated only when the feed has no bitwarden package.')
+            print('Without --check, update-all requires an interactive terminal on stdin, stdout, and stderr.')
             print(f'When Blip is opted in, update {BLIP_ID} only in an interactive terminal, without --yes, so its diff can be reviewed.')
             print('Finally, report Omarchy offers for apps Groundwork installs, managed commands shadowed on PATH, free space '
-                  f'under or near Omarchy\'s 10 GiB update floor, and missing host tools or /tmp and scratch-root problems (groundwork-doctor --brief). These never fail the update; set {SKIP_REPORTS_ENV}=1 to skip them.')
+                  f'under or near Omarchy\'s 10 GiB update floor, and missing host tools, /tmp and scratch-root problems, or storage defaults (groundwork-doctor --brief). These never fail the update; set {SKIP_REPORTS_ENV}=1 to skip them.')
         else:
             print('Listed shell plugins are installed or retired. Existing plugin checkouts stay at their current revisions.')
         print('--check fetches and displays repository changes without advancing the checkout or applying settings.')

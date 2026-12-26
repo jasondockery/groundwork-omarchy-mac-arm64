@@ -468,7 +468,9 @@ class BraveInstallTests(unittest.TestCase):
         self.assertTrue((self.bin / 'brave').exists())
 
     def test_ctrl_c_during_launch_stops_setup(self):
+        ready = self.root / 'brave-launch-ready'
         self.env['FIXTURE_BRAVE_LAUNCH_STATUS'] = 'sleep'
+        self.env['FIXTURE_BRAVE_READY_FILE'] = str(ready)
         out = tempfile.TemporaryFile(mode='w+')
         err = tempfile.TemporaryFile(mode='w+')
         process = subprocess.Popen(
@@ -477,22 +479,12 @@ class BraveInstallTests(unittest.TestCase):
         checker = None
         try:
             deadline = time.monotonic() + 40
-            needle = str(self.bin / 'brave').encode()
             while time.monotonic() < deadline and process.poll() is None:
-                for entry in Path('/proc').iterdir():
-                    if not entry.name.isdigit():
-                        continue
-                    try:
-                        raw = (entry / 'cmdline').read_bytes()
-                    except OSError:
-                        continue
-                    if b'check-brave-launch' in raw and needle in raw:
-                        checker = int(entry.name)
-                        break
-                if checker is not None:
+                if ready.exists():
+                    checker = int(ready.read_text().strip())
                     break
-                time.sleep(0.05)
-            self.assertIsNotNone(checker, 'launch check did not start')
+                time.sleep(0.02)
+            self.assertIsNotNone(checker, 'launch check did not reach Brave launch')
             os.kill(checker, signal.SIGINT)
             process.wait(timeout=30)
         finally:
@@ -648,6 +640,33 @@ class BraveInstallTests(unittest.TestCase):
         self.assertIn('1.73.91-1', self.remembered('brave-rejected.json'))
         self.assertFalse((self.bin / 'brave').exists())
         self.assertTrue((self.bin / 'chromium').exists())
+
+    def test_chrome_default_without_chromium_writes_manifest_and_switches_to_brave(self):
+        (self.bin / 'chromium').unlink()
+        chrome = self.bin / 'google-chrome-stable'
+        chrome.write_text('#!/bin/sh\nexit 0\n')
+        chrome.chmod(0o755)
+        self.env['FIXTURE_DEFAULT_BROWSER'] = 'chrome'
+        result = self.run_install('--without-keyd', '--without-screen-sharing')
+        self.assertIn(OMARCHY_SET_DEFAULT, self.calls())
+        self.assertEqual((self.root / 'default-browser').read_text().strip(), 'brave')
+        manifest = self.root / 'usr/share/chromium/extensions' / f'{EXTENSION_ID}.json'
+        self.assertTrue(manifest.is_file())
+        self.assertIn('registered for Brave. Restart Brave,', result.stdout)
+        self.assertIn('Google Chrome stays installed.', result.stdout)
+        self.assertIn('omarchy default browser chrome', result.stdout)
+        self.assertIn('Brave is installed, and Google Chrome stays.', result.stdout)
+
+    def test_google_chrome_default_name_also_switches_to_brave(self):
+        (self.bin / 'chromium').unlink()
+        chrome = self.bin / 'google-chrome-stable'
+        chrome.write_text('#!/bin/sh\nexit 0\n')
+        chrome.chmod(0o755)
+        self.env['FIXTURE_DEFAULT_BROWSER'] = 'google-chrome'
+        result = self.run_install('--without-keyd', '--without-screen-sharing')
+        self.assertIn(OMARCHY_SET_DEFAULT, self.calls())
+        self.assertEqual((self.root / 'default-browser').read_text().strip(), 'brave')
+        self.assertIn('omarchy default browser chrome', result.stdout)
 
 
 class BraveSpecTests(unittest.TestCase):

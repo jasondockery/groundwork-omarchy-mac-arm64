@@ -42,7 +42,7 @@ Blip's own defaults stay as upstream ships them. No extra `bridge.conf` keys are
 
 ## Updates
 
-`update-all` may run `omarchy plugin update nixfred.blip` only from an interactive terminal, so the diff is shown. It never passes `--yes`. Without a terminal the update is skipped and the rest of `update-all` continues. `groundwork-update` does not update plugins. `omarchy update` does not update plugins either.
+`update-all` may run `omarchy plugin update nixfred.blip` only from an interactive terminal, so the diff is shown. It never passes `--yes`. Without a terminal, `update-all` fails fast before `omarchy update`, and the Blip stage itself still skips without a terminal if invoked directly. `groundwork-update` does not update plugins. `omarchy update` does not update plugins either.
 
 When the update changes files under `bridge/`, `update-all` prints a reminder to re-run `blip-setup`. It does not run the wizard. The comparison uses the checkout git history that `omarchy plugin add` creates.
 

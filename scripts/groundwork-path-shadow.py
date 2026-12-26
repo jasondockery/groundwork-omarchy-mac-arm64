@@ -11,7 +11,10 @@ command, so a hanging binary cannot stall it.
 For each managed command it compares the first PATH hit with the managed path:
 
   pacman      the first PATH hit that `pacman -Qoq` says a package owns (this
-              covers apps Omarchy provides, per the Omarchy-first rule)
+              covers apps Omarchy provides, per the Omarchy-first rule); for
+              claude, codex and grok, Omarchy's
+              ~/.local/state/omarchy/agent-accounts/bin dispatcher is checked
+              first and falls back to pacman ownership when absent
   mise        `mise which`, or the mise data directory (its command wrappers,
               shims and installs)
   groundwork  the path the Groundwork installer writes (T3 Code)
@@ -39,10 +42,10 @@ import sys
 # (command, owner). The commands setup ensures; Cursor and Bitwarden may have
 # no package owner, which is reported as unmanaged rather than as a shadow.
 MANAGED = [
-    ('claude', 'mise'),
-    ('codex', 'mise'),
-    ('opencode', 'mise'),
-    ('grok', 'mise'),
+    ('claude', 'pacman'),
+    ('codex', 'pacman'),
+    ('opencode', 'pacman'),
+    ('grok', 'pacman'),
     ('t3', 'groundwork'),
     ('herdr', 'pacman'),
     ('tailscale', 'pacman'),
@@ -52,6 +55,8 @@ MANAGED = [
     ('bw', 'pacman'),
     ('obsidian', 'pacman'),
 ]
+# Subscription-account CLIs dispatched by Omarchy's agent-accounts wrappers.
+AGENT_ACCOUNT_COMMANDS = frozenset(('claude', 'codex', 'grok'))
 # Installers that source an env script instead of writing the directory.
 ENV_SCRIPTS = {'.cargo/bin': '.cargo/env'}
 STATUS_ORDER = ['shadowed', 'missing', 'unknown', 'unmanaged', 'ok', 'absent']
@@ -104,6 +109,13 @@ def mise_data_dir(environ):
     return os.path.join(environ.get('XDG_DATA_HOME') or os.path.join(home, '.local/share'), 'mise')
 
 
+def agent_accounts_bin_dir(environ):
+    home = environ.get('HOME', '')
+    if not home:
+        return ''
+    return os.path.join(home, '.local/state/omarchy/agent-accounts/bin')
+
+
 def under(path, directory):
     directory = directory.rstrip('/') + '/'
     return path.startswith(directory)
@@ -150,6 +162,19 @@ def check_command(name, owner, environ, runner):
               'package': '', 'status': 'absent', 'detail': ''}
     home = environ.get('HOME', '')
     if owner == 'pacman':
+        if name in AGENT_ACCOUNT_COMMANDS and home:
+            dispatcher = os.path.join(agent_accounts_bin_dir(environ), name)
+            if os.path.isfile(dispatcher) and os.access(dispatcher, os.X_OK):
+                result['managed'] = dispatcher
+                if winner and same_file(winner, dispatcher):
+                    result['status'] = 'ok'
+                elif winner:
+                    result['status'] = 'shadowed'
+                    result['detail'] = 'omarchy agent-accounts provides %s' % dispatcher
+                else:
+                    result['status'] = 'missing'
+                    result['detail'] = '%s is not on PATH' % os.path.dirname(dispatcher)
+                return result
         unanswered = False
         for hit in hits:
             package = pacman_owner(hit, environ, runner)
