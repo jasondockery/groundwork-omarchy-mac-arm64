@@ -684,6 +684,92 @@ class GitCredentialTests(unittest.TestCase):
         self.assertIn('owner-routed gh wrapper is not installed', problems[0])
         self.assertIn('fix:', problems[0])
 
+    def test_apply_does_not_roll_back_on_active_lock_file(self):
+        gh_path = self.bin / 'gh'
+        write_fake_gh(gh_path, ['jasondockery', 'work-acct'])
+
+        # First apply succeeds and populates owned file, wrapper, and include.path.
+        self.assertEqual(self.run_helper('apply').returncode, 0)
+        owned = self.home / '.config/groundwork/github-https.gitconfig'
+        wrapper = self.wrapper_dir / 'gh'
+        owned_before = owned.read_bytes()
+        wrapper_before = wrapper.read_bytes()
+        self.assertTrue(gc.has_global_include(owned, self.env))
+
+        # Place an active .lock file to simulate another concurrent setup holding the lock.
+        lock_file = Path(f'{owned}.lock')
+        lock_file.write_text('', encoding='utf-8')
+
+        res = self.run_helper(
+            'apply',
+            '--map', 'jasondockery=jasondockery',
+            '--map', 'work-org=work-acct',
+        )
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn('.lock exists:', res.stderr)
+        # Existing owned file, wrapper, include.path, and the lock file must remain untouched.
+        self.assertEqual(owned.read_bytes(), owned_before)
+        self.assertEqual(wrapper.read_bytes(), wrapper_before)
+        self.assertTrue(gc.has_global_include(owned, self.env))
+        self.assertTrue(lock_file.exists())
+
+        # Also prove an overlapping apply that started before the lock-holder wrote
+        # owned/wrapper/include.path does not unlink the lock-holder's files on lock loss.
+        lock_file.unlink()
+        owned.unlink()
+        wrapper.unlink()
+        gc.unset_global_include(owned, self.env)
+
+        fake_core = self.root / 'fake-core'
+        fake_core.mkdir()
+        shutil.copy2(REPO / 'core/git-credential/owner-credential-helper.sh', fake_core / 'owner-credential-helper.sh')
+        fake_setup = fake_core / 'setup-github-https.sh'
+        fake_setup.write_text(
+            '#!/usr/bin/env bash\n'
+            'set -eu\n'
+            f'mkdir -p {str(owned.parent)!r} {str(self.wrapper_dir)!r}\n'
+            f'printf "# lock-holder owned\\n" > {str(owned)!r}\n'
+            f'printf "#!/usr/bin/env bash\\n# groundwork-gh-owner-wrapper\\n" > {str(wrapper)!r}\n'
+            f'chmod 0755 {str(wrapper)!r}\n'
+            f'git config --global --add include.path {str(owned)!r}\n'
+            f': > {str(lock_file)!r}\n'
+            f'printf "setup-github-https: %s.lock exists: another setup is running\\n" {str(owned)!r} >&2\n'
+            'exit 1\n',
+            encoding='utf-8',
+        )
+        fake_setup.chmod(0o755)
+
+        contended = self.run_helper('apply', '--core-dir', str(fake_core))
+        self.assertNotEqual(contended.returncode, 0)
+        self.assertIn('.lock exists:', contended.stderr)
+        self.assertTrue(owned.is_file())
+        self.assertEqual(owned.read_text(encoding='utf-8'), '# lock-holder owned\n')
+        self.assertTrue(wrapper.is_file())
+        self.assertTrue(gc.has_global_include(owned, self.env))
+
+    def test_symlink_at_wrapper_path_refused_by_apply_and_reported_by_doctor(self):
+        gh_path = self.bin / 'gh'
+        write_fake_gh(gh_path, ['jasondockery'])
+        self.assertEqual(self.run_helper('apply').returncode, 0)
+
+        owned = self.home / '.config/groundwork/github-https.gitconfig'
+        owned_before = owned.read_bytes()
+        wrapper = self.wrapper_dir / 'gh'
+        wrapper.unlink()
+        # Even a symlink pointing directly to core's gh-owner-wrapper.sh must be rejected.
+        wrapper.symlink_to(REPO / 'core/git-credential/gh-owner-wrapper.sh')
+
+        res = self.run_helper('apply')
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn('refusing to overwrite existing non-Groundwork file', res.stderr)
+        self.assertTrue(wrapper.is_symlink())
+        # Pre-lock refusal must not disturb existing owned file or include.path.
+        self.assertEqual(owned.read_bytes(), owned_before)
+        self.assertTrue(gc.has_global_include(owned, self.env))
+
+        problems, _ = gc.report(self.env)
+        self.assertTrue(any('symlink' in p and 'fix:' in p for p in problems), problems)
+
     def test_apply_layer_and_doctor_wire_git_credential(self):
         apply_text = APPLY.read_text(encoding='utf-8')
         self.assertIn('"$root/scripts/groundwork-git-credential.py" apply', apply_text)

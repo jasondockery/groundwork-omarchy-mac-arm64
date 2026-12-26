@@ -543,30 +543,44 @@ def apply(environ, owner_map=None, core_dir=None, wrapper_dir=None):
     for owner, account in active:
         cmd.extend(['--map', f'{owner}={account}'])
 
-    def rollback():
-        if pre_owned_bytes is None:
-            if owned.is_file() and not owned.is_symlink():
+    def rollback(stdout_text, stderr_text=''):
+        # Only roll back mutations that this invocation actually wrote after
+        # acquiring the lock. Never roll back on pre-lock refusals, lock
+        # contention, or while another process holds github-https.gitconfig.lock.
+        lock_path = Path(f'{owned}.lock')
+        if '.lock exists:' in stderr_text or lock_path.exists() or lock_path.is_symlink():
+            return
+        lines = set(stdout_text.splitlines())
+        wrote_owned = f'setup-github-https: wrote {owned}' in lines
+        wrote_wrapper = f'setup-github-https: wrote {wrapper_target}' in lines
+        added_include = f'setup-github-https: included {owned} from the global git config' in lines
+        if not (wrote_owned or wrote_wrapper or added_include):
+            return
+        if wrote_owned:
+            if pre_owned_bytes is None:
+                if owned.is_file() and not owned.is_symlink():
+                    try:
+                        owned.unlink()
+                    except OSError as err:
+                        print(f'GitHub HTTPS credentials: rollback could not remove {owned} ({err}).', file=sys.stderr)
+            else:
                 try:
-                    owned.unlink()
+                    write_bytes_atomic(owned, pre_owned_bytes)
                 except OSError as err:
-                    print(f'GitHub HTTPS credentials: rollback could not remove {owned} ({err}).', file=sys.stderr)
-        else:
-            try:
-                write_bytes_atomic(owned, pre_owned_bytes)
-            except OSError as err:
-                print(f'GitHub HTTPS credentials: rollback could not restore {owned} ({err}).', file=sys.stderr)
-        if pre_wrapper_bytes is None:
-            if wrapper_target.is_file() and not wrapper_target.is_symlink() and is_gh_wrapper(wrapper_target):
+                    print(f'GitHub HTTPS credentials: rollback could not restore {owned} ({err}).', file=sys.stderr)
+        if wrote_wrapper:
+            if pre_wrapper_bytes is None:
+                if wrapper_target.is_file() and not wrapper_target.is_symlink() and is_gh_wrapper(wrapper_target):
+                    try:
+                        wrapper_target.unlink()
+                    except OSError as err:
+                        print(f'GitHub HTTPS credentials: rollback could not remove {wrapper_target} ({err}).', file=sys.stderr)
+            else:
                 try:
-                    wrapper_target.unlink()
+                    write_bytes_atomic(wrapper_target, pre_wrapper_bytes, mode=0o755)
                 except OSError as err:
-                    print(f'GitHub HTTPS credentials: rollback could not remove {wrapper_target} ({err}).', file=sys.stderr)
-        else:
-            try:
-                write_bytes_atomic(wrapper_target, pre_wrapper_bytes, mode=0o755)
-            except OSError as err:
-                print(f'GitHub HTTPS credentials: rollback could not restore {wrapper_target} ({err}).', file=sys.stderr)
-        if not pre_included:
+                    print(f'GitHub HTTPS credentials: rollback could not restore {wrapper_target} ({err}).', file=sys.stderr)
+        if added_include and not pre_included:
             unset_global_include(owned, environ)
 
     try:
@@ -579,13 +593,18 @@ def apply(environ, owner_map=None, core_dir=None, wrapper_dir=None):
             errors='replace',
             timeout=SETUP_TIMEOUT_SECONDS,
         )
-    except (OSError, subprocess.TimeoutExpired) as error:
-        rollback()
+    except OSError as error:
+        print(f'GitHub HTTPS credentials: setup-github-https.sh could not run ({error}).', file=sys.stderr)
+        return 1
+    except subprocess.TimeoutExpired as error:
+        out_text = error.stdout.decode('utf-8', errors='replace') if isinstance(error.stdout, bytes) else (error.stdout or '')
+        err_text = error.stderr.decode('utf-8', errors='replace') if isinstance(error.stderr, bytes) else (error.stderr or '')
+        rollback(out_text, err_text)
         print(f'GitHub HTTPS credentials: setup-github-https.sh could not run ({error}).', file=sys.stderr)
         return 1
 
     if result.returncode != 0:
-        rollback()
+        rollback(result.stdout or '', result.stderr or '')
         if result.stdout:
             sys.stdout.write(result.stdout)
         if result.stderr:
@@ -629,7 +648,12 @@ def wrapper_doctor_check(environ, wrapper_dir):
             f'owner-routed gh wrapper is not installed at {wrapper_path} '
             '(fix: run groundwork-update or ./install.sh)'
         ], 0)
-    if wrapper_path.is_symlink() or not is_gh_wrapper(wrapper_path):
+    if wrapper_path.is_symlink():
+        return ([
+            f'{wrapper_path} is a symlink, which core setup refuses to overwrite '
+            f'(fix: remove the symlink {wrapper_path}, then run groundwork-update or ./install.sh)'
+        ], 0)
+    if not is_gh_wrapper(wrapper_path):
         return ([
             f'{wrapper_path} is not the Groundwork owner-routed gh wrapper '
             f'(fix: move or remove the existing {wrapper_path}, then run groundwork-update or ./install.sh)'
