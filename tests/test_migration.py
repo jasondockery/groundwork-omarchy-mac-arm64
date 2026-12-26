@@ -103,10 +103,11 @@ class MigrationTests(unittest.TestCase):
 
     def test_slash_in_password_is_fully_masked(self):
         secret = 's3' + 'cr' + 'et' + str(os.getpid())
-        out = self.run_origins(f'https://u:pa/{secret}x@github.com/o/r.git',
-                               f'u:pa/{secret}x@github.com:o/r.git')
+        prefix = f'pa-{os.getpid()}'
+        out = self.run_origins(f'https://u:{prefix}/{secret}x@github.com/o/r.git',
+                               f'u:{prefix}/{secret}x@github.com:o/r.git')
         self.assertNotIn(secret, out)
-        self.assertNotIn('pa/', out)
+        self.assertNotIn(f'{prefix}/', out)
         self.assertIn('https://***@github.com/o/r.git', out)
         self.assertIn('***@github.com:o/r.git', out)
 
