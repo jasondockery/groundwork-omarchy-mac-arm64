@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-# Groundwork Omarchy owner-routed GitHub HTTPS credentials (issue #187, groundwork-core#57)
+# Groundwork Omarchy owner-routed GitHub HTTPS credentials (issues #187, #191; groundwork-core#57, #79)
 """Wire groundwork-core's git-credential scripts into setup/apply and doctor.
 
-Calls core/git-credential/setup-github-https.sh on apply and
-core/git-credential/check-github-https.sh in groundwork-doctor without copying
-core's credential-routing logic.
+Calls core/git-credential/setup-github-https.sh (with --install-gh-wrapper) on
+apply and core/git-credential/check-github-https.sh plus a read-only PATH check
+for the owner-routed gh wrapper in groundwork-doctor without copying core's
+credential-routing logic.
 
 Safety invariants:
 - Never writes or activates SSH-to-HTTPS `insteadOf` / `pushInsteadOf` rewrites.
@@ -15,18 +16,25 @@ Safety invariants:
   verifying, and a mapped owner with no token makes owner-credential-helper.sh
   answer `quit=1`, which stops git and breaks existing pushes. Unlogged-in
   accounts are reported and excluded; when `gh` is missing or no mapped account
-  has a token, any stale owned file and its `include.path` are deactivated so
-  neither `quit=1` nor an empty `helper =` reset blocks existing helpers.
+  has a token, any stale owned file, its `include.path`, and any Groundwork-owned
+  `gh` wrapper are deactivated so neither `quit=1` nor an empty `helper =` reset
+  blocks existing helpers.
+- Installs the owner-routed `gh` wrapper in
+  `~/.local/state/omarchy/agent-accounts/bin/gh`, which Omarchy places first on
+  PATH ahead of mise installs, mise shims, `~/.local/bin`, and `/usr/bin` in
+  both interactive shells and non-interactive/agent sessions. Never overwrites
+  a non-Groundwork `gh` file or symlink there.
 - Snapshots pre-run state before invoking `setup-github-https.sh` and rolls
-  back `github-https.gitconfig` and `include.path` if setup fails verification.
+  back `github-https.gitconfig`, `include.path`, and any newly written
+  Groundwork `gh` wrapper if setup fails verification.
 - Preserves custom `ghaccount.*` mappings from `github-https.gitconfig` across
   routine no-arg `apply` reruns (still filtering through the `gh` token check).
 - Never prints, logs, or stores any GitHub token.
 - Never aborts setup/apply/update when gh is missing or an account is logged out.
 
 Subcommands:
-  apply [--map OWNER=ACCOUNT]... [--core-dir PATH]
-  doctor [--core-dir PATH]
+  apply [--map OWNER=ACCOUNT]... [--wrapper-dir PATH] [--core-dir PATH]
+  doctor [--wrapper-dir PATH] [--core-dir PATH]
 
 Exit status: 0 ok/skipped cleanly, 1 failed, 2 usage.
 """
@@ -50,6 +58,7 @@ CODE_DIR_NAMES = ('code', 'worktrees')
 # Match core/git-credential/setup-github-https.sh validation rules.
 OWNER_RE = re.compile(r'^[A-Za-z][A-Za-z0-9-]*$')
 ACCOUNT_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9-]*$')
+GH_WRAPPER_MARKER = '# groundwork-gh-owner-wrapper'
 
 
 def default_core_dir():
@@ -58,6 +67,42 @@ def default_core_dir():
 
 def home_dir(environ):
     return Path(environ.get('HOME') or str(Path.home()))
+
+
+def default_wrapper_dir(environ):
+    """User bin directory on Omarchy PATH ahead of mise shims, mise installs, and /usr/bin.
+
+    Omarchy's env-bootstrap, interactive bash init (_omarchy_prioritize_agent_accounts_path),
+    uwsm 10-omarchy, and /etc/security/pam_env.conf all place
+    $HOME/.local/state/omarchy/agent-accounts/bin first on PATH, ahead of
+    ~/.local/share/mise/installs/*/bin, ~/.local/share/mise/shims, ~/.local/bin,
+    and /usr/bin. Because Omarchy installs gh via mise, ~/.local/bin/gh is
+    shadowed by mise's shims and interactive install bins, whereas
+    agent-accounts/bin/gh wins in both interactive shells and agent/SSH
+    sessions. omarchy-agent-account-dispatch only manages claude, codex, and
+    grok there and leaves gh untouched.
+    """
+    return home_dir(environ) / '.local' / 'state' / 'omarchy' / 'agent-accounts' / 'bin'
+
+
+def is_gh_wrapper(path):
+    """True when path contains core's gh-owner-wrapper marker in its first two lines."""
+    try:
+        if not path.is_file():
+            return False
+        with path.open('rb') as handle:
+            head = handle.read(128).replace(b'\x00', b'').decode('utf-8', errors='replace')
+    except OSError:
+        return False
+    lines = head.splitlines()
+    return any(line == GH_WRAPPER_MARKER for line in lines[:2])
+
+
+def same_file(first, second):
+    try:
+        return os.path.samefile(first, second)
+    except OSError:
+        return False
 
 
 def owned_file(environ):
@@ -200,21 +245,21 @@ def unset_global_include(owned, environ):
     return True
 
 
-def write_bytes_atomic(path, data):
+def write_bytes_atomic(path, data, mode=0o644):
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temporary = tempfile.mkstemp(dir=path.parent, prefix='.github-https.rollback.')
     try:
         with os.fdopen(fd, 'wb') as out:
             out.write(data)
-        os.chmod(temporary, 0o644)
+        os.chmod(temporary, mode)
         os.replace(temporary, path)
     finally:
         if os.path.exists(temporary):
             os.unlink(temporary)
 
 
-def deactivate_owned(owned, environ):
-    """Remove a stale owned file and its global include.path so no helper reset or quit=1 remains."""
+def deactivate_owned(owned, environ, wrapper_target=None):
+    """Remove a stale owned file, its global include.path, and any Groundwork gh wrapper."""
     ok = True
     if owned.is_symlink() or (owned.exists() and not owned.is_file()):
         print(
@@ -229,6 +274,12 @@ def deactivate_owned(owned, environ):
             owned.unlink()
         except OSError as error:
             print(f'GitHub HTTPS credentials: cannot remove {owned} ({error}).', file=sys.stderr)
+            ok = False
+    if wrapper_target is not None and not wrapper_target.is_symlink() and wrapper_target.is_file() and is_gh_wrapper(wrapper_target):
+        try:
+            wrapper_target.unlink()
+        except OSError as error:
+            print(f'GitHub HTTPS credentials: cannot remove {wrapper_target} ({error}).', file=sys.stderr)
             ok = False
     return ok
 
@@ -395,7 +446,7 @@ def validate_owner_map(items):
     return tuple(validated)
 
 
-def apply(environ, owner_map=None, core_dir=None):
+def apply(environ, owner_map=None, core_dir=None, wrapper_dir=None):
     """Run core/git-credential/setup-github-https.sh for logged-in accounts only.
 
     When owner_map is None (default routine apply), merges DEFAULT_OWNER_MAP
@@ -422,6 +473,9 @@ def apply(environ, owner_map=None, core_dir=None):
         )
         return 1
 
+    wrapper_path_dir = Path(wrapper_dir) if wrapper_dir is not None else default_wrapper_dir(environ)
+    wrapper_target = wrapper_path_dir / 'gh'
+
     owned = owned_file(environ)
     if not explicit_map:
         existing, read_ok = read_existing_mappings(owned, environ)
@@ -429,7 +483,7 @@ def apply(environ, owner_map=None, core_dir=None):
             # A malformed or symlinked owned file would cause owner-credential-helper.sh
             # to fail closed with quit=1. Try to deactivate if regular, else report failure.
             if owned.is_file() and not owned.is_symlink():
-                deactivate_owned(owned, environ)
+                deactivate_owned(owned, environ, wrapper_target=wrapper_target)
             return 1
         resolved_map = merge_default_with_existing(existing)
 
@@ -439,7 +493,7 @@ def apply(environ, owner_map=None, core_dir=None):
             'GitHub HTTPS credentials: gh is not installed; skipping owner-routed credential setup.',
             file=sys.stderr,
         )
-        if not deactivate_owned(owned, environ):
+        if not deactivate_owned(owned, environ, wrapper_target=wrapper_target):
             return 1
         return 0
 
@@ -462,24 +516,30 @@ def apply(environ, owner_map=None, core_dir=None):
     if not active:
         # Deactivate any stale owned file and include.path so neither quit=1 nor
         # an empty `helper =` reset stays active when no mapped account has a token.
-        if not deactivate_owned(owned, environ):
+        if not deactivate_owned(owned, environ, wrapper_target=wrapper_target):
             return 1
         return 0
 
     # Snapshot pre-run state so we can roll back cleanly if setup-github-https.sh
-    # writes github-https.gitconfig / include.path and then fails verification.
+    # writes github-https.gitconfig / include.path / wrapper and then fails verification.
     pre_owned_bytes = None
     if owned.is_file() and not owned.is_symlink():
         try:
             pre_owned_bytes = owned.read_bytes()
         except OSError:
             pre_owned_bytes = None
+    pre_wrapper_bytes = None
+    if wrapper_target.is_file() and not wrapper_target.is_symlink() and is_gh_wrapper(wrapper_target):
+        try:
+            pre_wrapper_bytes = wrapper_target.read_bytes()
+        except OSError:
+            pre_wrapper_bytes = None
     try:
         pre_included = has_global_include(owned, environ)
     except OSError:
         pre_included = True
 
-    cmd = ['bash', str(setup_script)]
+    cmd = ['bash', str(setup_script), '--install-gh-wrapper', str(wrapper_path_dir)]
     for owner, account in active:
         cmd.extend(['--map', f'{owner}={account}'])
 
@@ -495,6 +555,17 @@ def apply(environ, owner_map=None, core_dir=None):
                 write_bytes_atomic(owned, pre_owned_bytes)
             except OSError as err:
                 print(f'GitHub HTTPS credentials: rollback could not restore {owned} ({err}).', file=sys.stderr)
+        if pre_wrapper_bytes is None:
+            if wrapper_target.is_file() and not wrapper_target.is_symlink() and is_gh_wrapper(wrapper_target):
+                try:
+                    wrapper_target.unlink()
+                except OSError as err:
+                    print(f'GitHub HTTPS credentials: rollback could not remove {wrapper_target} ({err}).', file=sys.stderr)
+        else:
+            try:
+                write_bytes_atomic(wrapper_target, pre_wrapper_bytes, mode=0o755)
+            except OSError as err:
+                print(f'GitHub HTTPS credentials: rollback could not restore {wrapper_target} ({err}).', file=sys.stderr)
         if not pre_included:
             unset_global_include(owned, environ)
 
@@ -550,9 +621,43 @@ def parse_check_output(stdout):
     return problems, ok_count
 
 
-def report(environ, core_dir=None):
+def wrapper_doctor_check(environ, wrapper_dir):
+    """Read-only check that the Groundwork gh wrapper is installed and first on PATH."""
+    wrapper_path = Path(wrapper_dir) / 'gh'
+    if not (wrapper_path.exists() or wrapper_path.is_symlink()):
+        return ([
+            f'owner-routed gh wrapper is not installed at {wrapper_path} '
+            '(fix: run groundwork-update or ./install.sh)'
+        ], 0)
+    if wrapper_path.is_symlink() or not is_gh_wrapper(wrapper_path):
+        return ([
+            f'{wrapper_path} is not the Groundwork owner-routed gh wrapper '
+            f'(fix: move or remove the existing {wrapper_path}, then run groundwork-update or ./install.sh)'
+        ], 0)
+    if not os.access(wrapper_path, os.X_OK):
+        return ([
+            f'{wrapper_path} is not executable '
+            '(fix: run groundwork-update or ./install.sh)'
+        ], 0)
+
+    first_gh = shutil.which('gh', path=environ.get('PATH', ''))
+    if not first_gh:
+        return ([
+            f'gh is not on PATH; expected {wrapper_path} first on PATH '
+            f'(fix: put {wrapper_dir} ahead of other gh directories on PATH and start a new shell)'
+        ], 0)
+    if not same_file(first_gh, wrapper_path):
+        return ([
+            f'first gh on PATH is {first_gh}, not the Groundwork wrapper at {wrapper_path} '
+            f'(fix: put {wrapper_dir} ahead of {Path(first_gh).parent} on PATH and start a new shell)'
+        ], 0)
+    return ([], 1)
+
+
+def report(environ, core_dir=None, wrapper_dir=None):
     """(problems, summary) for groundwork-doctor, or None when not applicable."""
     core_path = Path(core_dir) if core_dir is not None else default_core_dir()
+    wrapper_path_dir = Path(wrapper_dir) if wrapper_dir is not None else default_wrapper_dir(environ)
     owned = owned_file(environ)
     gh_path = find_gh(core_path, environ)
 
@@ -608,12 +713,17 @@ def report(environ, core_dir=None):
         return ([f'check-github-https.sh could not run: {error}'], '')
 
     problems, ok_count = parse_check_output(result.stdout)
+    if not problems and result.returncode != 0:
+        detail = result.stderr.strip() or result.stdout.strip() or f'check-github-https.sh exited {result.returncode}'
+        problems.append(detail)
+
+    wrapper_problems, wrapper_ok = wrapper_doctor_check(environ, wrapper_path_dir)
+    problems.extend(wrapper_problems)
+    ok_count += wrapper_ok
+
     if problems:
         return (problems, '')
-    if result.returncode != 0:
-        detail = result.stderr.strip() or result.stdout.strip() or f'check-github-https.sh exited {result.returncode}'
-        return ([detail], '')
-    return ([], f'owner-routed GitHub HTTPS ({ok_count} checks passed)')
+    return ([], f'owner-routed GitHub HTTPS ({ok_count} checks passed, gh wrapper active)')
 
 
 def main(argv=None, environ=None):
@@ -623,12 +733,14 @@ def main(argv=None, environ=None):
     )
     sub = parser.add_subparsers(dest='command', required=True)
 
-    apply_parser = sub.add_parser('apply', help='Configure owner-routed GitHub HTTPS credentials for logged-in gh accounts.')
+    apply_parser = sub.add_parser('apply', help='Configure owner-routed GitHub HTTPS credentials and gh wrapper for logged-in gh accounts.')
     apply_parser.add_argument('--map', dest='maps', action='append', metavar='OWNER=ACCOUNT',
                               help='Owner-to-account mapping (default: preserve existing + jasondockery=jasondockery).')
+    apply_parser.add_argument('--wrapper-dir', help='Directory for the owner-routed gh wrapper (default: ~/.local/state/omarchy/agent-accounts/bin).')
     apply_parser.add_argument('--core-dir', help=argparse.SUPPRESS)
 
-    doctor_parser = sub.add_parser('doctor', help='Run core/git-credential/check-github-https.sh.')
+    doctor_parser = sub.add_parser('doctor', help='Run core/git-credential/check-github-https.sh and verify the gh wrapper on PATH.')
+    doctor_parser.add_argument('--wrapper-dir', help='Directory expected to hold the owner-routed gh wrapper.')
     doctor_parser.add_argument('--core-dir', help=argparse.SUPPRESS)
 
     args = parser.parse_args(argv)
@@ -644,9 +756,9 @@ def main(argv=None, environ=None):
                 return 2
         else:
             owner_map = None
-        return apply(env, owner_map=owner_map, core_dir=args.core_dir)
+        return apply(env, owner_map=owner_map, core_dir=args.core_dir, wrapper_dir=args.wrapper_dir)
 
-    outcome = report(env, core_dir=args.core_dir)
+    outcome = report(env, core_dir=args.core_dir, wrapper_dir=args.wrapper_dir)
     if outcome is None:
         print('GitHub HTTPS: skipped (not configured and no mapped gh account logged in)')
         return 0
