@@ -476,6 +476,51 @@ class GitCredentialTests(unittest.TestCase):
         self.assertIn('groundwork-update', problems[0])
         self.assertNotIn('setup-github-https.sh', problems[0])
 
+    def test_doctor_flags_zero_owner_leftover_owned_file(self):
+        gh_path = self.bin / 'gh'
+        write_fake_gh(gh_path, ['jasondockery'])
+        # Simulate a leftover 0-owner github-https.gitconfig from bare setup-github-https.sh.
+        setup_script = REPO / 'core/git-credential/setup-github-https.sh'
+        bare = subprocess.run(
+            ['bash', str(setup_script)],
+            env=self.env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        self.assertEqual(bare.returncode, 0, bare.stderr + bare.stdout)
+        gh_path.unlink()
+
+        doc = self.run_helper('doctor')
+        self.assertEqual(doc.returncode, 1, doc.stdout + doc.stderr)
+        self.assertIn('no mapped ghaccount.* owners', doc.stdout)
+        self.assertIn('groundwork-update', doc.stdout)
+
+        problems, _ = gc.report(self.env)
+        self.assertEqual(len(problems), 1)
+        self.assertIn('no mapped ghaccount.* owners', problems[0])
+
+    def test_tilde_include_path_uses_environ_home_and_managed_gitconfig_without_include_stays_quiet(self):
+        owned = self.home / '.config/groundwork/github-https.gitconfig'
+        owned.parent.mkdir(parents=True, exist_ok=True)
+        owned.write_text('# test\n', encoding='utf-8')
+        gitconfig = self.home / '.gitconfig'
+        gitconfig.write_text('[include]\n\tpath = ~/.config/groundwork/github-https.gitconfig\n', encoding='utf-8')
+        # In-process check must expand ~ against self.env['HOME'], not os.environ['HOME'].
+        self.assertTrue(gc.has_global_include(owned, self.env))
+
+        # A symlinked ~/.gitconfig that does NOT include owned must not print a removal warning.
+        owned.unlink()
+        gitconfig.unlink()
+        managed_target = self.root / 'managed.gitconfig'
+        managed_target.write_text('[user]\n\tname = Test\n', encoding='utf-8')
+        gitconfig.symlink_to(managed_target)
+
+        res = self.run_helper('apply')
+        self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+        self.assertNotIn('remove the [include] entry', res.stderr)
+
     def test_doctor_reports_logged_out_account_through_groundwork_doctor(self):
         gh_path = self.bin / 'gh'
         state_dir = write_fake_gh(gh_path, ['jasondockery'])

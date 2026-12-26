@@ -113,11 +113,20 @@ def is_managed_gitconfig(path, environ):
         return False
 
 
-def same_path(raw_value, target):
+def expand_user_path(raw_value, environ):
+    """Expand leading ~ against environ['HOME'] rather than process os.environ."""
+    if raw_value == '~':
+        return home_dir(environ)
+    if raw_value.startswith('~/'):
+        return home_dir(environ) / raw_value[2:]
+    return Path(raw_value)
+
+
+def same_path(raw_value, target, environ):
     if raw_value == str(target):
         return True
     try:
-        return Path(raw_value).expanduser().resolve() == target.resolve()
+        return expand_user_path(raw_value, environ).resolve() == target.resolve()
     except OSError:
         return False
 
@@ -144,20 +153,13 @@ def global_include_values(environ):
 
 
 def has_global_include(owned, environ):
-    return any(same_path(value, owned) for value in global_include_values(environ))
+    return any(same_path(value, owned, environ) for value in global_include_values(environ))
 
 
 def unset_global_include(owned, environ):
     """Remove include.path entries pointing to owned from the writable global gitconfig."""
     gpath = global_gitconfig_path(environ)
     if not (gpath.exists() or gpath.is_symlink()):
-        return True
-    if is_managed_gitconfig(gpath, environ):
-        print(
-            f'GitHub HTTPS credentials: {gpath} is managed (symlink or chezmoi); '
-            f'remove the [include] entry for {owned} from its source.',
-            file=sys.stderr,
-        )
         return True
     try:
         values = global_include_values(environ)
@@ -166,9 +168,16 @@ def unset_global_include(owned, environ):
         return False
     matching = []
     for value in values:
-        if same_path(value, owned) and value not in matching:
+        if same_path(value, owned, environ) and value not in matching:
             matching.append(value)
     if not matching:
+        return True
+    if is_managed_gitconfig(gpath, environ):
+        print(
+            f'GitHub HTTPS credentials: {gpath} is managed (symlink or chezmoi); '
+            f'remove the [include] entry for {owned} from its source.',
+            file=sys.stderr,
+        )
         return True
     git_env = clean_git_env(environ)
     for value in matching:
@@ -224,18 +233,19 @@ def deactivate_owned(owned, environ):
     return ok
 
 
-def read_existing_mappings(owned, environ):
+def read_existing_mappings(owned, environ, quiet=False):
     """Read existing valid ghaccount.<owner> = <account> entries from owned.
 
-    Returns (mappings, ok). Raises/returns ok=False on symlink/non-file or git parse error.
+    Returns (mappings, ok). Returns ok=False on symlink/non-file or git parse error.
     """
     if not (owned.exists() or owned.is_symlink()):
         return [], True
     if owned.is_symlink() or not owned.is_file():
-        print(
-            f'GitHub HTTPS credentials: {owned} is not a regular file; cannot read existing mappings.',
-            file=sys.stderr,
-        )
+        if not quiet:
+            print(
+                f'GitHub HTTPS credentials: {owned} is not a regular file; cannot read existing mappings.',
+                file=sys.stderr,
+            )
         return [], False
     result = subprocess.run(
         ['git', 'config', '--file', str(owned), '--get-regexp', r'^ghaccount\.'],
@@ -249,11 +259,12 @@ def read_existing_mappings(owned, environ):
     if result.returncode == 1 and not result.stderr.strip():
         return [], True
     if result.returncode != 0:
-        detail = result.stderr.strip() or f'exit {result.returncode}'
-        print(
-            f'GitHub HTTPS credentials: cannot read {owned} ({detail}).',
-            file=sys.stderr,
-        )
+        if not quiet:
+            detail = result.stderr.strip() or f'exit {result.returncode}'
+            print(
+                f'GitHub HTTPS credentials: cannot read {owned} ({detail}).',
+                file=sys.stderr,
+            )
         return [], False
     mappings = []
     seen = {}
@@ -561,6 +572,18 @@ def report(environ, core_dir=None):
         return ([
             f'{owned} is not configured even though {accounts} is logged in to gh. '
             'Run groundwork-update (or ./install.sh) to configure owner-routed GitHub HTTPS credentials.'
+        ], '')
+
+    existing, read_ok = read_existing_mappings(owned, environ, quiet=True)
+    if not read_ok:
+        return ([
+            f'{owned} is malformed or not a regular file. '
+            'Fix or remove it, then run groundwork-update (or ./install.sh).'
+        ], '')
+    if not existing:
+        return ([
+            f'{owned} has no mapped ghaccount.* owners, so its credential helper chain is active without routing any owner. '
+            'Run groundwork-update (or ./install.sh) to reconfigure or deactivate it.'
         ], '')
 
     check_script = core_path / 'check-github-https.sh'

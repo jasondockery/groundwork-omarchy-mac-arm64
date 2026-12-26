@@ -38,8 +38,8 @@ Checks:
               syncthing nor syncthing.json is present.
   github https owner-routed GitHub HTTPS credentials via
               core/git-credential/check-github-https.sh --root ~/code --root
-              ~/worktrees (issue #187). Skipped when neither gh nor
-              github-https.gitconfig is present.
+              ~/worktrees (issue #187). Skipped when github-https.gitconfig is
+              absent and no mapped gh account is logged in.
   storage     TRIM through LUKS and the plocate prune drop-in (decision 0023).
               Each gap is printed with the command that fixes it. A directory
               property cannot choose a zstd level, so that check does not set
