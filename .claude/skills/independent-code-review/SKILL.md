@@ -1,6 +1,6 @@
 ---
 name: independent-code-review
-description: Runs the maker/checker review loop on a frozen candidate with a separate read-only reviewer, covering author self-review, review lenses, invariant checklist, severity, dispositions, delta rounds, convergence, escalation, and reconciliation of automated-reviewer feedback. Use before marking a pull request ready for review, when reviewing a candidate, repairing review findings, deciding whether review has converged, or handling bot or hosted-review comments. Not for choosing which checks to run (use verification-selection), not for who may post a review or merge (use repo-contribution-etiquette), and not for supervising several lanes (use agent-orchestration).
+description: Runs risk-tiered, read-only independent code review on a frozen candidate with compact verdict output and convergence/escalation rules. Use before marking a PR ready, when reviewing a candidate, repairing review findings, or reconciling bot/reviewer comments. Not for choosing tests (use verification), GitHub write authority (use repo-delivery), or multi-lane coordination (use orchestration).
 ---
 
 # independent-code-review adapter

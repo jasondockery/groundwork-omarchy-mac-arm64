@@ -1,0 +1,4 @@
+interface:
+  display_name: "Repo delivery"
+  short_description: "GitHub etiquette, PR sizing, CI, and toolchains"
+  default_prompt: "Use $repo-delivery for account checks, PR sizing, CI, or dependency authority."
