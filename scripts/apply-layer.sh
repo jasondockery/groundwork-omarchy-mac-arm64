@@ -2438,11 +2438,13 @@ python3 "$root/scripts/groundwork-grep-threads.py" apply ||
 python3 "$root/scripts/groundwork-commit-guard.py" apply --guard "$root/core/commit-guard/commit-identity-guard.sh" ||
   echo "The commit identity guard was not fully applied. Run groundwork-update after fixing the message above." >&2
 
-# Owner-routed GitHub HTTPS credentials (issue #187, groundwork-core/git-credential).
-# Calls core/git-credential/setup-github-https.sh only for mapped accounts logged in
-# to gh; skips unlogged-in accounts cleanly without leaving the helper active for
-# them or writing SSH-to-HTTPS insteadOf rewrites. A failure here is reported and
-# does not stop setup.
+# Owner-routed GitHub HTTPS credentials and gh wrapper (issues #187, #191;
+# groundwork-core/git-credential). Calls core/git-credential/setup-github-https.sh
+# with --install-gh-wrapper ~/.local/state/omarchy/agent-accounts/bin (ahead of
+# mise installs, mise shims, ~/.local/bin, and /usr/bin on Omarchy PATH) only for
+# mapped accounts logged in to gh; skips unlogged-in accounts cleanly without
+# leaving the helper active for them or writing SSH-to-HTTPS insteadOf rewrites.
+# A failure here is reported and does not stop setup.
 python3 "$root/scripts/groundwork-git-credential.py" apply ||
   echo "GitHub HTTPS credentials were not fully applied. Run groundwork-update after fixing the message above." >&2
 
