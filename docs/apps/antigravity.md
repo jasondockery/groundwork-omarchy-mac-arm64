@@ -11,7 +11,7 @@ Checked 2026-11-27 against Omarchy `quattro` and the aarch64 edge feed:
 - `omarchy-install-ai-cli agy` installs the curated package `antigravity-cli` (Install, AI, CLI, Antigravity). When `agy` is already on `PATH`, that installer leaves the existing command in place.
 - The desktop menu runs `omarchy-install-and-launch` for the `antigravity` package, which starts the app. This layer does not use that command. It installs the package with `omarchy-pkg-add-curated antigravity` when that command exists, otherwise `omarchy pkg add antigravity`, and it does not launch it.
 - The feed carries `antigravity` and `antigravity-cli` for aarch64. Do not install the AUR copy while the feed has the package.
-- If `omarchy-mise-default-tools declares agy` succeeds, install with that mise declaration instead of the package installer. Do not add `agy` to the required provider list (`claude`, `codex`, `opencode`, `grok`).
+- If `omarchy-mise-default-tools declares agy` succeeds, install with that mise declaration instead of the package installer. Do not add `agy` to the optional provider list (`claude`, `codex`, `opencode`, `grok`).
 - When `omarchy-install-ai-cli` is absent, install `antigravity-cli` with `omarchy pkg add`.
 - An `agy` or `antigravity` command already on `PATH` from any source is kept and reported. It is not replaced.
 - Undo, when someone asks to remove them: `omarchy-remove-ai-cli agy` and `omarchy-remove-ai-antigravity`. The desktop remover keeps `~/.gemini` and removes only the app's config directory and updater cache. `--without-antigravity` does not run either remover.

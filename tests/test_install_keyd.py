@@ -241,13 +241,11 @@ elif name == 'stat':
         raise SystemExit('missing host tool: stat')
     sys.exit(subprocess.call([host_binary, *args]))
 elif name == 'omarchy-mise-default-tools':
-    if os.environ.get('FIXTURE_MISE_OPTED_OUT') == '1':
-        sys.exit(1)
-    # agy is not one of Omarchy's declared providers unless a test says so.
-    # The other names stay declared, which is what the provider loop requires.
-    if args == ['declares', 'agy'] and os.environ.get('FIXTURE_MISE_DECLARES_AGY') != '1':
-        sys.exit(1)
-    sys.exit(0)
+    # Current Omarchy edge declares no mise tools (/etc/mise/conf.d/omarchy-tools.toml).
+    # Only declare agy when a test explicitly opts into the legacy mise path.
+    if args == ['declares', 'agy'] and os.environ.get('FIXTURE_MISE_DECLARES_AGY') == '1':
+        sys.exit(0)
+    sys.exit(1)
 elif name == 'mise':
     if os.environ.get('FIXTURE_MISE_FAILURE') == '1':
         sys.exit(1)
@@ -663,16 +661,25 @@ elif name == 'omarchy' and args[:2] == ['default', 'browser']:
         sys.exit(1)
     sys.exit(subprocess.call([str(target), *args[2:]]))
 elif name == 'omarchy-install-ai-cli':
-    if args != ['agy']:
-        sys.exit(1)
-    status = int(os.environ.get('FIXTURE_AGY_INSTALL_STATUS', '0'))
-    if status:
-        sys.exit(status)
-    if (root / 'bin' / 'agy').exists():
-        print('agy is already on PATH; leaving that copy in place.')
+    if args == ['agy']:
+        status = int(os.environ.get('FIXTURE_AGY_INSTALL_STATUS', '0'))
+        if status:
+            sys.exit(status)
+        if (root / 'bin' / 'agy').exists():
+            print('agy is already on PATH; leaving that copy in place.')
+            sys.exit(0)
+        install_antigravity_cli()
         sys.exit(0)
-    install_antigravity_cli()
-    sys.exit(0)
+    if len(args) == 1 and args[0] in ('claude', 'codex', 'opencode', 'grok'):
+        agent = args[0]
+        status = int(os.environ.get('FIXTURE_AI_CLI_INSTALL_STATUS', '0'))
+        if status:
+            sys.exit(status)
+        target = root / 'bin' / agent
+        if not target.exists():
+            target.symlink_to(root / 'bin' / 'stub')
+        sys.exit(0)
+    sys.exit(1)
 elif name == 'omarchy-pkg-add-curated':
     if args == ['antigravity']:
         status = int(os.environ.get('FIXTURE_ANTIGRAVITY_ADD_STATUS', '0'))
@@ -706,6 +713,14 @@ elif name == 'omarchy':
         if status:
             sys.exit(status)
         install_antigravity_desktop()
+    elif args[:2] == ['pkg', 'add'] and len(args) == 3 and args[2] in ('claude-code', 'openai-codex', 'opencode', 'grok-cli'):
+        status = int(os.environ.get('FIXTURE_AI_CLI_PKG_STATUS', '0'))
+        if status:
+            sys.exit(status)
+        cmd = {'claude-code': 'claude', 'openai-codex': 'codex', 'opencode': 'opencode', 'grok-cli': 'grok'}[args[2]]
+        target = root / 'bin' / cmd
+        if not target.exists():
+            target.symlink_to(root / 'bin' / 'stub')
     if args[:2] == ['pkg', 'add'] and len(args) > 2 and args[2] in ('ollama', 'ollama-vulkan', 'vulkan-tools'):
         if args[2] == 'ollama':
             target = root / 'bin' / 'ollama'
@@ -1563,19 +1578,90 @@ raise SystemExit(os.WEXITSTATUS(status))
         self.assertNotIn(['omarchy-install-cursor'], self.calls())
         self.assertNotIn(['omarchy', 'pkg', 'add', 'cursor-bin'], self.calls())
 
-    def test_missing_agent_uses_omarchy_mise_without_user_configuration(self):
+    def test_missing_agent_uses_omarchy_install_ai_cli_without_mise(self):
         (self.bin / 'grok').unlink()
         self.run_install()
-        self.assertIn(['mise', 'install', 'grok'], self.calls())
+        calls = self.calls()
+        self.assertIn(['omarchy-install-ai-cli', 'grok'], calls)
+        self.assertNotIn(['mise', 'install', 'grok'], calls)
+        self.assertNotIn(['omarchy-mise-default-tools', 'declares', 'grok'], calls)
         # Only the Node pin (decision 0016) may be written; the provider is not.
         config = self.root / 'home/.config/mise/config.toml'
         self.assertNotIn('grok', config.read_text() if config.exists() else '')
 
-    def test_failed_agent_install_stops_before_hyprland_changes(self):
+    def test_missing_agent_falls_back_to_omarchy_pkg_add_when_ai_cli_installer_is_absent(self):
+        (self.bin / 'omarchy-install-ai-cli').unlink()
+        for name in ('claude', 'codex', 'opencode', 'grok'):
+            (self.bin / name).unlink()
+        self.run_install('--without-antigravity')
+        calls = self.calls()
+        for pkg in ('claude-code', 'openai-codex', 'opencode', 'grok-cli'):
+            self.assertIn(['omarchy', 'pkg', 'add', pkg], calls)
+        self.assertFalse(any(call[:2] == ['mise', 'install'] and call[2] in ('claude', 'codex', 'opencode', 'grok')
+                             for call in calls))
+
+    def test_failed_optional_agent_install_warns_and_continues(self):
         (self.bin / 'grok').unlink()
-        self.env['FIXTURE_MISE_FAILURE'] = '1'
-        self.run_install(success=False)
-        self.assertNotIn(['hyprctl', 'reload'], self.calls())
+        self.env['FIXTURE_AI_CLI_INSTALL_STATUS'] = '1'
+        result = self.run_install()
+        self.assertIn('omarchy-install-ai-cli grok', result.stderr)
+        self.assertIn('Setup continues without it', result.stderr)
+        calls = self.calls()
+        self.assertTrue(any(call[0] == 'stow' for call in calls))
+        self.assertNotIn(['mise', 'install', 'grok'], calls)
+
+    def test_failed_optional_agent_pkg_fallback_warns_and_continues(self):
+        (self.bin / 'omarchy-install-ai-cli').unlink()
+        (self.bin / 'grok').unlink()
+        self.env['FIXTURE_AI_CLI_PKG_STATUS'] = '1'
+        result = self.run_install('--without-antigravity')
+        calls = self.calls()
+        self.assertIn(['omarchy', 'pkg', 'add', 'grok-cli'], calls)
+        self.assertIn('grok-cli', result.stderr)
+        self.assertIn('Setup continues without it', result.stderr)
+        self.assertTrue(any(call[0] == 'stow' for call in calls))
+        self.assertNotIn(['mise', 'install', 'grok'], calls)
+
+    def test_update_skips_missing_optional_agent_without_privilege(self):
+        self.prepare_routine_update('--without-keyd', '--without-screen-sharing')
+        (self.bin / 'grok').unlink()
+        self.env['FIXTURE_SUDO_CACHED'] = '0'
+        result = self.run_update()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('sudo was not used', result.stdout)
+        self.assertNotIn('no terminal is available', result.stderr)
+        self.assertIn('Install it with: omarchy-install-ai-cli grok', result.stderr)
+        calls = self.calls()
+        self.assertNotIn(['omarchy-install-ai-cli', 'grok'], calls)
+        self.assertNotIn(['omarchy', 'pkg', 'add', 'grok-cli'], calls)
+        self.assertNotIn(['mise', 'install', 'grok'], calls)
+
+    def test_agent_account_dispatcher_with_underlying_binary_is_kept_untouched(self):
+        agent_bin = self.root / 'home/.local/state/omarchy/agent-accounts/bin'
+        agent_bin.mkdir(parents=True)
+        dispatcher = agent_bin / 'claude'
+        dispatcher.write_text('#!/bin/bash\nexec omarchy-agent-account-exec claude "$@"\n')
+        dispatcher.chmod(0o755)
+        self.env['PATH'] = str(agent_bin) + ':' + self.env['PATH']
+        self.run_install()
+        calls = self.calls()
+        self.assertNotIn(['omarchy-install-ai-cli', 'claude'], calls)
+        self.assertNotIn(['mise', 'install', 'claude'], calls)
+        self.assertTrue(dispatcher.is_file())
+
+    def test_stale_agent_account_dispatcher_without_binary_uses_omarchy_installer(self):
+        (self.bin / 'claude').unlink()
+        agent_bin = self.root / 'home/.local/state/omarchy/agent-accounts/bin'
+        agent_bin.mkdir(parents=True)
+        dispatcher = agent_bin / 'claude'
+        dispatcher.write_text('#!/bin/bash\nexec omarchy-agent-account-exec claude "$@"\n')
+        dispatcher.chmod(0o755)
+        self.env['PATH'] = str(agent_bin) + ':' + self.env['PATH']
+        self.run_install()
+        calls = self.calls()
+        self.assertIn(['omarchy-install-ai-cli', 'claude'], calls)
+        self.assertNotIn(['mise', 'install', 'claude'], calls)
+        self.assertTrue((self.bin / 'claude').exists())
 
     def seed_missing_mise_provider(self, kind='shims'):
         (self.bin / 'opencode').unlink()
@@ -1586,27 +1672,15 @@ raise SystemExit(os.WEXITSTATUS(status))
         self.env['MISE_DATA_DIR'] = str(data)
         self.env['PATH'] = str(shim.parent) + ':' + self.env['PATH']
 
-    def test_existing_mise_dispatcher_with_missing_tool_is_repaired(self):
+    def test_broken_mise_shim_does_not_call_mise_install_and_continues(self):
         self.seed_missing_mise_provider()
-        self.run_install()
-        self.assertIn(['omarchy-mise-default-tools', 'declares', 'opencode'], self.calls())
-        self.assertIn(['mise', 'install', 'opencode'], self.calls())
-        self.assertEqual(self.calls().count(['mise', 'which', 'opencode']), 2)
-
-    def test_mise_wrapper_still_missing_after_successful_install_fails(self):
-        self.seed_missing_mise_provider('command-wrappers/bin')
-        self.env['FIXTURE_MISE_UNRESOLVED'] = '1'
-        result = self.run_install(success=False)
-        self.assertIn('opencode is still unavailable', result.stderr)
-        self.assertFalse(any(call[0] in ('stow', 'hyprctl') for call in self.calls()))
-
-    def test_opted_out_mise_defaults_are_not_reenabled(self):
-        self.seed_missing_mise_provider()
-        self.env['FIXTURE_MISE_OPTED_OUT'] = '1'
-        result = self.run_install(success=False)
-        self.assertIn('not an enabled Omarchy default tool', result.stderr)
-        self.assertFalse(any(call[:2] == ['mise', 'install'] for call in self.calls()))
-        self.assertFalse((self.root / 'home/.config/mise/config.toml').exists())
+        result = self.run_install()
+        calls = self.calls()
+        self.assertIn(['omarchy-install-ai-cli', 'opencode'], calls)
+        self.assertNotIn(['mise', 'install', 'opencode'], calls)
+        self.assertNotIn(['omarchy-mise-default-tools', 'declares', 'opencode'], calls)
+        self.assertIn('opencode could not be installed through Omarchy', result.stderr)
+        self.assertTrue(any(call[0] == 'stow' for call in calls))
 
     def test_no_terminal_stops_before_any_install(self):
         self.env['FIXTURE_SUDO_CACHED'] = '0'

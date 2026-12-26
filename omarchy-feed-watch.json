@@ -234,7 +234,7 @@
     "keyd": "omarchy pkg add keyd; Groundwork only writes its config (decision 0003).",
     "blip": "omarchy plugin add from git (decision 0011); bun through omarchy-install-dev-env.",
     "local-inference": "omarchy pkg add ollama ollama-vulkan (decision 0012).",
-    "ai-providers": "Omarchy's declared mise tools.",
+    "ai-providers": "omarchy-install-ai-cli for claude (claude-code), codex (openai-codex), opencode (opencode), and grok (grok-cli), falling back to omarchy pkg add when omarchy-install-ai-cli is absent (issue #179; checked 2026-12-25: /etc/mise/conf.d/omarchy-tools.toml declares no mise tools).",
     "lsof": "omarchy pkg add lsof, a default host tool (decision 0021).",
     "tailscale": "Omarchy's omarchy-install-service-tailscale helpers (decision 0025). Setup calls those helpers and leaves tailscale up for you.",
     "antigravity": "omarchy-install-ai-cli agy (package antigravity-cli) and the antigravity desktop package, installed without launching it (issue 162). Setup checks both with decision 0018's LOAD rule and pins T3 Code's Antigravity binaryPath at the pacman-owned agy.",
