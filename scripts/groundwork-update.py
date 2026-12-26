@@ -116,6 +116,11 @@ REPORTS = (
 )
 # Set to anything but empty or 0 to skip all of them.
 SKIP_REPORTS_ENV = 'GROUNDWORK_SKIP_REPORTS'
+# Disk cleanup (decision 0019) runs after the receipt, before those reports. Its own
+# steps have their own deadlines; this bounds every step and question together.
+DISK_TIDY_SECONDS = 3600
+# Set to anything but empty or 0 to skip it.
+SKIP_DISK_TIDY_ENV = 'GROUNDWORK_SKIP_DISK_TIDY'
 # Issue #119. When setup installs an updater that differs from the running one,
 # the stages after apply continue in the installed copy: the same process
 # re-executes it once with RESUME_COMMAND, the update lock's descriptor, and the
@@ -356,12 +361,23 @@ def register(source, keyd, screen_sharing, vault, blip='0', local_inference='0',
                     f'exec python3 "$HOME/.local/lib/groundwork/omarchy-update.py" {scope} "$@"\n')
         atomic_write(Path.home() / '.local/bin' / command, launcher, 0o755, owned=True)
     register_doctor(source)
+    register_disk_tidy(source)
 
 
 def register_doctor(source):
-    """Install the groundwork-doctor command (decision 0021). A foreign command is kept, not an error."""
-    command = Path.home() / '.local/bin/groundwork-doctor'
-    script = source / 'scripts/groundwork-doctor.py'
+    """Install the groundwork-doctor command (decision 0021)."""
+    register_launcher('groundwork-doctor', ['python3', source / 'scripts/groundwork-doctor.py'])
+
+
+def register_disk_tidy(source):
+    """Install the groundwork-disk-tidy command (decision 0019)."""
+    register_launcher('groundwork-disk-tidy', ['bash', source / 'scripts/groundwork-disk-tidy.sh'])
+
+
+def register_launcher(name, runner):
+    """Install a command that runs a script from the checkout. A foreign command is kept, not an error."""
+    command = Path.home() / '.local/bin' / name
+    interpreter, script = runner
     check_path(command.parent)
     # A symlink, directory or other non-regular file, or a regular file without
     # the marker (text or binary), belongs to someone else.
@@ -373,10 +389,10 @@ def register_doctor(source):
             foreign = True
     if foreign:
         print(f'{command} belongs to another setup and was left alone. '
-              f'Run python3 {shlex.quote(str(script))} for the same checks.', file=sys.stderr)
+              f'Run {interpreter} {shlex.quote(str(script))} instead.', file=sys.stderr)
         return
     launcher = (f'#!/usr/bin/env bash\n{MARKER}\nset -euo pipefail\n'
-                f'exec python3 {shlex.quote(str(script))} "$@"\n')
+                f'exec {interpreter} {shlex.quote(str(script))} "$@"\n')
     atomic_write(command, launcher, 0o755, owned=True)
 
 
@@ -2191,6 +2207,26 @@ def run_report(label, argv, deadline):
     return stdout.strip()
 
 
+def run_disk_tidy(source):
+    """update-all's disk cleanup (decision 0019). Its questions and report use the terminal. Never fails the update."""
+    if os.environ.get(SKIP_DISK_TIDY_ENV, '') not in ('', '0'):
+        return
+    # The update has finished and its receipt is written. Nothing from here on,
+    # including a closed stdout, may turn that into a failure.
+    try:
+        print(flush=True)
+        # This process keeps the update lock for the whole stage, so say so.
+        run(['bash', str(source / 'scripts/groundwork-disk-tidy.sh')], deadline=DISK_TIDY_SECONDS, capture=False,
+            extra_env={'GROUNDWORK_DISK_TIDY_LOCK_HELD': '1'})
+    except KeyboardInterrupt:
+        report_note('Disk cleanup cancelled. The update itself had already finished.')
+    except BrokenPipeError:
+        discard_stdout()
+        report_note('Disk cleanup stopped: the output was closed. The update itself had already finished.')
+    except Exception as error:  # noqa: BLE001 - disk cleanup never fails update-all
+        report_note(f'Disk cleanup finished with a problem ({error}). The update itself had already finished, and the next update-all tries again.')
+
+
 def run_reports(source):
     """update-all's closing reports. Prints only what they find; never fails the update."""
     if os.environ.get(SKIP_REPORTS_ENV, '') not in ('', '0'):
@@ -2342,7 +2378,8 @@ def finish_update(scope, source, before, candidate, candidate_ref, completed, wa
     for warning in warnings:
         print(f'Warning: {warning}', file=sys.stderr)
     if scope == 'all':
-        # After the receipt, in whichever updater finished the run. Never raises.
+        # After the receipt, in whichever updater finished the run. Neither raises.
+        run_disk_tidy(source)
         run_reports(source)
     return result
 

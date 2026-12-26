@@ -108,7 +108,7 @@ def collect(home, run=None, tree_size=None, free_bytes=None):
     out = run(['journalctl', '--disk-usage'])
     size = journal_bytes(out)
     rows.append(('systemd journal', 'unknown' if size is None else human(size),
-                 'Keeps old logs for debugging; vacuum only if you do not need them.',
+                 'Keeps old logs for debugging. Setup caps it at 1 GiB; vacuum sooner only if you do not need them.',
                  'sudo journalctl --vacuum-size=500M' if size else None))
     for scope, flag, root in (('user', '--user', data_home / 'flatpak'), ('system', '--system', FLATPAK_SYSTEM)):
         size = tree_size(root)

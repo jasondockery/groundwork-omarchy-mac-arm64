@@ -967,6 +967,32 @@ apply_tmp_on_disk() {
 tmp_problem=""
 apply_tmp_on_disk
 
+# Journal size limit (decision 0019). It is tried only when administrator permission
+# is already available (setup asks up front), so on its own it never prompts for a
+# password or fails an update. A skip prints the command, and later runs try again.
+journald_source=$root/journald/50-groundwork-size.conf
+journald_dir=$test_root/etc/systemd/journald.conf.d
+journald_config=$journald_dir/50-groundwork-size.conf
+apply_journald_limit() {
+  cmp -s "$journald_source" "$journald_config" && return 0
+  if ! sudo -n true 2>/dev/null; then
+    echo "The journal size limit was not applied because administrator permission was not already granted for this run." >&2
+    printf 'Apply it with: sudo install -D -m 0644 %q /etc/systemd/journald.conf.d/50-groundwork-size.conf && sudo systemctl try-restart systemd-journald\n' "$journald_source" >&2
+    return 0
+  fi
+  if ! sudo install -d -m 0755 -o root -g root "$journald_dir" ||
+    ! sudo install -o root -g root -m 0644 -T "$journald_source" "$journald_config"; then
+    echo "The journal size limit could not be written. Setup continues without it, and the next run tries again." >&2
+    return 0
+  fi
+  if ! sudo systemctl try-restart systemd-journald; then
+    echo "The journal size limit is written, but systemd-journald could not restart. It applies at the next boot." >&2
+    return 0
+  fi
+  echo "Capped the journal at 1 GiB. Older logs beyond that are removed; upstream's limit is 4 GiB."
+}
+apply_journald_limit
+
 # Scratch roots under ~/.cache named in this machine's omarchy.json
 # (scratch_dirs, decision 0022). Each is created with mode 0700 on disk, and a
 # name that resolves onto tmpfs, into a git work tree, ~/code, or a Syncthing
