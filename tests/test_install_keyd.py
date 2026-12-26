@@ -588,6 +588,21 @@ elif name == 'omarchy-default-browser':
 elif name == 'brave':
     status = os.environ.get('FIXTURE_BRAVE_LAUNCH_STATUS', '0')
     if status == 'sleep':
+        ready = os.environ.get('FIXTURE_BRAVE_READY_FILE')
+        if ready:
+            # Wait for the launch check's DevTools request so the checker is
+            # inside brave_launch_result() with its SIGINT handler armed.
+            buffer = b''
+            while b'\\0' not in buffer:
+                chunk = os.read(3, 65536)
+                if not chunk:
+                    break
+                buffer += chunk
+            if b'\\0' in buffer:
+                ready_path = pathlib.Path(ready)
+                tmp = ready_path.with_name(ready_path.name + '.tmp')
+                tmp.write_text(f'{os.getppid()}\\n')
+                tmp.replace(ready_path)
         import time
         time.sleep(60)
         sys.exit(0)
