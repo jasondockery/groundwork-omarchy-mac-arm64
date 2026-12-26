@@ -1,0 +1,4 @@
+interface:
+  display_name: "Verification"
+  short_description: "Proof selection, test layers, and acceptance"
+  default_prompt: "Use $verification to pick the cheapest reliable proof and check test layers."

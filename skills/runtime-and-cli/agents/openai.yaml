@@ -1,0 +1,4 @@
+interface:
+  display_name: "Runtime and CLI"
+  short_description: "Bounded CLIs, shell, tools, AI workloads, logs"
+  default_prompt: "Use $runtime-and-cli for bounded process groups, terminal UX, scripts, or AI workloads."

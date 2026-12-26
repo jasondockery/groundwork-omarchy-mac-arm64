@@ -1,0 +1,4 @@
+interface:
+  display_name: "Orchestration"
+  short_description: "Parallel worktrees, delegates, and runtimes"
+  default_prompt: "Use $orchestration to coordinate isolated lanes and concurrent runtimes."
