@@ -171,6 +171,24 @@ class GitCredentialTests(unittest.TestCase):
             'ALL_PROXY': 'http://127.0.0.1:1',
         }
 
+    def install_fallback_helper(self, username='existing-user'):
+        fallback = self.bin / 'existing-helper'
+        fallback.write_text(
+            '#!/usr/bin/env bash\n'
+            'if [ "${1:-}" = get ]; then\n'
+            '  cat >/dev/null\n'
+            f'  printf "username={username}\\npassword=existing-pass\\n"\n'
+            'fi\n',
+            encoding='utf-8',
+        )
+        fallback.chmod(0o755)
+        subprocess.run(
+            ['git', 'config', '--global', 'credential.helper', str(fallback)],
+            env=self.env,
+            check=True,
+        )
+        return fallback
+
     def run_helper(self, *args, env=None):
         return subprocess.run(
             [sys.executable, str(HELPER), *args],
@@ -260,23 +278,7 @@ class GitCredentialTests(unittest.TestCase):
     def test_apply_skips_cleanly_when_account_not_logged_in_and_does_not_break_pushes(self):
         gh_path = self.bin / 'gh'
         write_fake_gh(gh_path, [])
-
-        # Simulate a user's existing credential helper that handles pushes today.
-        fallback = self.bin / 'existing-helper'
-        fallback.write_text(
-            '#!/usr/bin/env bash\n'
-            'if [ "${1:-}" = get ]; then\n'
-            '  cat >/dev/null\n'
-            '  printf "username=existing-user\\npassword=existing-pass\\n"\n'
-            'fi\n',
-            encoding='utf-8',
-        )
-        fallback.chmod(0o755)
-        subprocess.run(
-            ['git', 'config', '--global', 'credential.helper', str(fallback)],
-            env=self.env,
-            check=True,
-        )
+        self.install_fallback_helper('existing-user')
 
         result = self.run_helper('apply')
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
@@ -293,32 +295,145 @@ class GitCredentialTests(unittest.TestCase):
         self.assertIn('username=existing-user', fill.stdout)
         self.assertNotIn('quit', fill.stderr.lower())
 
-    def test_apply_deactivates_previously_configured_owner_when_logged_out(self):
-        gh_path = self.bin / 'gh'
-        state_dir = write_fake_gh(gh_path, ['jasondockery', 'other-acct'], active_account='other-acct')
+        # Doctor must not falsely fail when gh is installed but unlogged-in and apply skipped.
+        self.assertIsNone(gc.report(self.env))
 
-        first = self.run_helper('apply')
+    def test_default_apply_preserves_custom_owner_mappings(self):
+        gh_path = self.bin / 'gh'
+        state_dir = write_fake_gh(gh_path, ['jasondockery', 'work-acct'])
+
+        initial = self.run_helper(
+            'apply',
+            '--map', 'jasondockery=jasondockery',
+            '--map', 'work-org=work-acct',
+        )
+        self.assertEqual(initial.returncode, 0, initial.stderr + initial.stdout)
+        self.assertEqual(self.git_global_config('--get', 'ghaccount.work-org').stdout.strip(), 'work-acct')
+
+        # Routine no-arg apply (as apply-layer.sh runs) must preserve work-org.
+        rerun = self.run_helper('apply')
+        self.assertEqual(rerun.returncode, 0, rerun.stderr + rerun.stdout)
+        self.assertEqual(self.git_global_config('--get', 'ghaccount.jasondockery').stdout.strip(), 'jasondockery')
+        self.assertEqual(self.git_global_config('--get', 'ghaccount.work-org').stdout.strip(), 'work-acct')
+
+        # If work-acct logs out, a routine rerun drops work-org cleanly while keeping jasondockery.
+        (state_dir / 'accounts').write_text('jasondockery\n', encoding='utf-8')
+        after_logout = self.run_helper('apply')
+        self.assertEqual(after_logout.returncode, 0, after_logout.stderr + after_logout.stdout)
+        self.assertIn('skipped work-org -> work-acct', after_logout.stderr)
+        self.assertEqual(self.git_global_config('--get', 'ghaccount.jasondockery').stdout.strip(), 'jasondockery')
+        self.assertNotEqual(self.git_global_config('--get', 'ghaccount.work-org').returncode, 0)
+
+    def test_logout_and_missing_gh_deactivate_owned_file_and_preserve_fallback_helper(self):
+        gh_path = self.bin / 'gh'
+        state_dir = write_fake_gh(gh_path, ['jasondockery', 'work-acct'])
+        self.install_fallback_helper('existing-user')
+
+        first = self.run_helper(
+            'apply',
+            '--map', 'jasondockery=jasondockery',
+            '--map', 'work-org=work-acct',
+        )
         self.assertEqual(first.returncode, 0, first.stderr + first.stdout)
-        self.assertEqual(
-            self.git_global_config('--get', 'ghaccount.jasondockery').stdout.strip(),
-            'jasondockery',
+        owned = self.home / '.config/groundwork/github-https.gitconfig'
+        self.assertTrue(owned.is_file())
+
+        # Case 1: all mapped accounts log out -> owned file & include.path are deactivated.
+        (state_dir / 'accounts').write_text('', encoding='utf-8')
+        after_logout = self.run_helper('apply')
+        self.assertEqual(after_logout.returncode, 0, after_logout.stderr + after_logout.stdout)
+        self.assertFalse(owned.exists())
+        self.assertFalse(gc.has_global_include(owned, self.env))
+
+        # Pre-existing fallback helper answers for both default and custom owners (no quit=1, no helper= reset).
+        for repo_path in ('jasondockery/repo.git', 'work-org/repo.git'):
+            fill = self.git_credential_fill(repo_path)
+            self.assertEqual(fill.returncode, 0, fill.stderr)
+            self.assertIn('username=existing-user', fill.stdout)
+            self.assertNotIn('quit', fill.stderr.lower())
+
+        # Doctor must not report a stale 0-owner config as ok.
+        self.assertIsNone(gc.report(self.env))
+
+        # Case 2: re-enable, then remove gh completely -> owned file & include.path are deactivated.
+        (state_dir / 'accounts').write_text('jasondockery\nwork-acct\n', encoding='utf-8')
+        reapplied = self.run_helper(
+            'apply',
+            '--map', 'jasondockery=jasondockery',
+            '--map', 'work-org=work-acct',
+        )
+        self.assertEqual(reapplied.returncode, 0, reapplied.stderr + reapplied.stdout)
+        self.assertTrue(owned.is_file())
+
+        gh_path.unlink()
+        after_remove = self.run_helper('apply')
+        self.assertEqual(after_remove.returncode, 0, after_remove.stderr + after_remove.stdout)
+        self.assertIn('gh is not installed', after_remove.stderr)
+        self.assertFalse(owned.exists())
+        self.assertFalse(gc.has_global_include(owned, self.env))
+
+        for repo_path in ('jasondockery/repo.git', 'work-org/repo.git'):
+            fill = self.git_credential_fill(repo_path)
+            self.assertEqual(fill.returncode, 0, fill.stderr)
+            self.assertIn('username=existing-user', fill.stdout)
+            self.assertNotIn('quit', fill.stderr.lower())
+            self.assertNotIn('No such file or directory', fill.stderr)
+
+        self.assertIsNone(gc.report(self.env))
+
+    def test_apply_rolls_back_when_setup_verification_fails(self):
+        gh_path = self.bin / 'gh'
+        write_fake_gh(gh_path, ['jasondockery'])
+        self.install_fallback_helper('existing-user')
+
+        owned = self.home / '.config/groundwork/github-https.gitconfig'
+        # Pre-seed ~/.gitconfig with an include of owned BEFORE a shadowing github.com block
+        # so setup-github-https.sh writes owned and then fails shadowed_after_include.
+        gitconfig = self.home / '.gitconfig'
+        gitconfig.write_text(
+            f'[include]\n\tpath = {owned}\n'
+            '[credential]\n'
+            f'\thelper = {self.bin / "existing-helper"}\n'
+            '[credential "https://github.com"]\n'
+            '\tuseHttpPath = false\n',
+            encoding='utf-8',
         )
 
-        # Now jasondockery logs out of gh, leaving only other-acct.
-        (state_dir / 'accounts').write_text('other-acct\n', encoding='utf-8')
-
-        second = self.run_helper('apply')
-        self.assertEqual(second.returncode, 0, second.stderr + second.stdout)
-        self.assertIn('skipped jasondockery -> jasondockery', second.stderr)
-
-        # ghaccount.jasondockery must no longer be active in the owned file.
+        failed = self.run_helper('apply')
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn('shadows', failed.stderr)
+        # Newly written owned file must be rolled back so unverified config is not left active.
+        self.assertFalse(owned.exists())
         self.assertNotEqual(self.git_global_config('--get', 'ghaccount.jasondockery').returncode, 0)
 
-        # git credential fill falls through to gh's active account instead of quit=1.
-        fill = self.git_credential_fill('jasondockery/groundwork-omarchy-mac-arm64.git')
+        # Fallback helper still works cleanly.
+        fill = self.git_credential_fill('jasondockery/repo.git')
         self.assertEqual(fill.returncode, 0, fill.stderr)
-        self.assertIn('username=other-acct', fill.stdout)
-        self.assertNotIn('quit', fill.stderr.lower())
+        self.assertIn('username=existing-user', fill.stdout)
+
+    def test_invalid_and_duplicate_map_args_exit_2_without_mutating_config(self):
+        gh_path = self.bin / 'gh'
+        write_fake_gh(gh_path, ['jasondockery'])
+
+        self.assertEqual(self.run_helper('apply').returncode, 0)
+        owned = self.home / '.config/groundwork/github-https.gitconfig'
+        before = owned.read_bytes()
+
+        bad_cases = (
+            ('--map', 'jasondockery=-invalid;acct'),
+            ('--map', 'jasondockery=jasondockery', '--map', '123bad=bad;acct'),
+            ('--map', 'jasondockery=jasondockery', '--map', 'JASONDOCKERY=unlogged'),
+            ('--map', 'noequals'),
+        )
+        for bad_args in bad_cases:
+            with self.subTest(args=bad_args):
+                res = self.run_helper('apply', *bad_args)
+                self.assertEqual(res.returncode, 2, res.stderr)
+                self.assertEqual(owned.read_bytes(), before)
+                self.assertEqual(
+                    self.git_global_config('--get', 'ghaccount.jasondockery').stdout.strip(),
+                    'jasondockery',
+                )
 
     def test_apply_partial_login_configures_only_logged_in_owner(self):
         gh_path = self.bin / 'gh'
@@ -349,8 +464,17 @@ class GitCredentialTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
         self.assertIn('gh is not installed', result.stderr)
         self.assertFalse((self.home / '.config/groundwork/github-https.gitconfig').exists())
-        # Doctor returns None when neither gh nor github-https.gitconfig is present.
         self.assertIsNone(gc.report(self.env))
+
+    def test_doctor_when_gh_logged_in_but_not_configured(self):
+        gh_path = self.bin / 'gh'
+        write_fake_gh(gh_path, ['jasondockery'])
+        outcome = gc.report(self.env)
+        self.assertIsNotNone(outcome)
+        problems, _ = outcome
+        self.assertEqual(len(problems), 1)
+        self.assertIn('groundwork-update', problems[0])
+        self.assertNotIn('setup-github-https.sh', problems[0])
 
     def test_doctor_reports_logged_out_account_through_groundwork_doctor(self):
         gh_path = self.bin / 'gh'
