@@ -55,10 +55,38 @@ class BraveInstallTests(unittest.TestCase):
     setUp = base.InstallKeydTests.setUp
     calls = base.InstallKeydTests.calls
     run_install = offers.MigrationOfferTests.run_install
+    run_apply_step = base.InstallKeydTests.run_apply_step
     run_update = offers.MigrationOfferTests.run_update
     run_in_terminal = offers.MigrationOfferTests.run_in_terminal
+    run_apply_step_in_terminal = offers.MigrationOfferTests.run_apply_step_in_terminal
     reset_calls = offers.MigrationOfferTests.reset_calls
     saved = offers.MigrationOfferTests.saved
+
+    BRAVE_STEP = '''
+install_missing_brave
+apply_brave_extension_step
+register_choices
+saved_declines=$declined_migrations
+apply_brave_migration_step
+save_declined_migrations
+publish_brave_policy
+if [[ $migrate_requested -eq 1 && $migration_offered -eq 0 ]]; then
+  echo "No app has a migration this layer can run. Nothing was migrated."
+fi
+if [[ $migration_failed -eq 1 ]]; then
+  echo "A migration to Omarchy's installer did not finish. The rest of setup was applied and saved. Fix the error above, then rerun." >&2
+  exit 1
+fi
+if [[ $updating -eq 0 && $brave_usable -eq 1 ]]; then
+  echo "Brave is installed, and $(omarchy_base_browser_name) stays. See docs/apps.md."
+fi
+'''
+
+    def run_brave_step(self, *args, success=True):
+        return self.run_apply_step(self.BRAVE_STEP, *args, success=success, prepare_brave=True)
+
+    def run_brave_step_in_terminal(self, answers, *args, success=True):
+        return self.run_apply_step_in_terminal(answers, self.BRAVE_STEP, *args, success=success, prepare_brave=True)
 
     def setUp(self):
         base.InstallKeydTests.setUp(self)
@@ -115,7 +143,7 @@ class BraveInstallTests(unittest.TestCase):
 
     def accept_once_then_restore_chromium(self):
         """A first run that accepts Brave and makes it the default, then a user who switched back."""
-        self.run_install('--without-keyd', '--without-screen-sharing')
+        self.run_brave_step('--without-keyd', '--without-screen-sharing')
         self.assertEqual((self.root / 'default-browser').read_text().strip(), 'brave')
         (self.root / 'default-browser').write_text('chromium\n')
         self.reset_calls()
@@ -169,12 +197,12 @@ class BraveInstallTests(unittest.TestCase):
         self.assertTrue(any(call[1] == 'install' and '-d' in call and '0755' in call for call in self.policy_writes()))
 
     def test_unchanged_rerun_does_not_rewrite_policy_or_neighbor_files(self):
-        self.run_install('--without-keyd', '--without-screen-sharing')
+        self.run_brave_step('--without-keyd', '--without-screen-sharing')
         managed = self.policy_file().parent
         (managed / 'omarchy.json').write_text('{"omarchy": true}\n')
         (managed / 'color.json').write_text('{"color": true}\n')
         self.reset_calls()
-        self.run_install('--without-keyd', '--without-screen-sharing')
+        self.run_brave_step('--without-keyd', '--without-screen-sharing')
         self.assertEqual(self.policy_writes(), [])
         self.assertEqual((managed / 'omarchy.json').read_text(), '{"omarchy": true}\n')
         self.assertEqual((managed / 'color.json').read_text(), '{"color": true}\n')
@@ -183,7 +211,7 @@ class BraveInstallTests(unittest.TestCase):
     def test_alignment_failure_removes_only_a_brave_this_run_added(self):
         profile = self.profile()
         self.env['FIXTURE_LOAD_ALIGN'] = '0x100'
-        result = self.run_install('--without-keyd', '--without-screen-sharing')
+        result = self.run_brave_step('--without-keyd', '--without-screen-sharing')
         self.assertIn(INSTALL_BRAVE, self.calls())
         self.assertLess(self.calls().index(INSTALL_BRAVE), self.calls().index(REMOVE_BRAVE))
         self.assertIn('not aligned', result.stderr)
@@ -198,7 +226,7 @@ class BraveInstallTests(unittest.TestCase):
         self.assertNotIn(SET_DEFAULT, self.calls())
         self.reset_calls()
         self.env['FIXTURE_LOAD_ALIGN'] = '0x10000'
-        result = self.run_install('--without-keyd', '--without-screen-sharing')
+        result = self.run_brave_step('--without-keyd', '--without-screen-sharing')
         self.assertNotIn(INSTALL_BRAVE, self.calls())
         self.assertIn('already failed', result.stderr)
         self.assertIn('was not installed again', result.stderr)
@@ -209,7 +237,7 @@ class BraveInstallTests(unittest.TestCase):
         subprocess.run([str(self.bin / 'omarchy-install-browser'), 'brave'], env=self.env, check=True, timeout=10)
         self.env['FIXTURE_LOAD_ALIGN'] = '0x100'
         self.reset_calls()
-        result = self.run_install('--without-keyd', '--without-screen-sharing')
+        result = self.run_brave_step('--without-keyd', '--without-screen-sharing')
         self.assertNotIn(INSTALL_BRAVE, self.calls())
         self.assertNotIn(REMOVE_BRAVE, self.calls())
         self.assertIn('not aligned', result.stderr)
@@ -220,7 +248,7 @@ class BraveInstallTests(unittest.TestCase):
 
     def test_launch_crash_is_remembered_like_a_bad_alignment(self):
         self.env['FIXTURE_BRAVE_LAUNCH_STATUS'] = '139'
-        result = self.run_install('--without-keyd', '--without-screen-sharing')
+        result = self.run_brave_step('--without-keyd', '--without-screen-sharing')
         self.assertIn('SIGSEGV', result.stderr)
         # One line says what happened, what was remembered and removed, and the default.
         line = next(line for line in result.stderr.splitlines() if 'SIGSEGV' in line)
@@ -239,7 +267,7 @@ class BraveInstallTests(unittest.TestCase):
 
     def test_launch_exit_one_is_not_remembered_or_removed(self):
         self.env['FIXTURE_BRAVE_LAUNCH_STATUS'] = '1'
-        result = self.run_install('--without-keyd', '--without-screen-sharing')
+        result = self.run_brave_step('--without-keyd', '--without-screen-sharing')
         self.assertIn('exit 1', result.stderr)
         self.assertIn('Chromium stays the default.', result.stderr)
         self.assertNotIn(REMOVE_BRAVE, self.calls())
@@ -252,7 +280,7 @@ class BraveInstallTests(unittest.TestCase):
 
     def test_no_desktop_session_is_retried_and_keeps_chromium(self):
         self.env.pop('WAYLAND_DISPLAY')
-        result = self.run_install('--without-keyd', '--without-screen-sharing')
+        result = self.run_brave_step('--without-keyd', '--without-screen-sharing')
         text = result.stdout + result.stderr
         self.assertIn('no Wayland desktop session', result.stderr)
         self.assertEqual(text.count('Chromium stays the default.'), 1)
@@ -266,14 +294,14 @@ class BraveInstallTests(unittest.TestCase):
         # The next run from the desktop checks it and makes it the default.
         self.env['WAYLAND_DISPLAY'] = 'wayland-fixture'
         self.reset_calls()
-        result = self.run_install('--without-keyd', '--without-screen-sharing')
+        result = self.run_brave_step('--without-keyd', '--without-screen-sharing')
         self.assertIn(OMARCHY_SET_DEFAULT, self.calls())
         self.assertEqual((self.root / 'default-browser').read_text().strip(), 'brave')
 
     def test_a_saved_decline_stops_the_first_automatic_switch(self):
         # A transient first check leaves Brave installed and unaccepted, and saves choices.
         self.env['FIXTURE_BRAVE_LAUNCH_STATUS'] = '1'
-        self.run_install('--without-keyd', '--without-screen-sharing')
+        self.run_brave_step('--without-keyd', '--without-screen-sharing')
         self.assertEqual(self.remembered('brave-accepted.json'), [])
         config = self.root / 'home/.config/groundwork/omarchy.json'
         saved = json.loads(config.read_text())
@@ -281,7 +309,7 @@ class BraveInstallTests(unittest.TestCase):
         config.write_text(json.dumps(saved) + '\n')
         self.env['FIXTURE_BRAVE_LAUNCH_STATUS'] = '0'
         self.reset_calls()
-        result = self.run_install('--without-keyd', '--without-screen-sharing')
+        result = self.run_brave_step('--without-keyd', '--without-screen-sharing')
         self.assertNotIn(OMARCHY_SET_DEFAULT, self.calls())
         self.assertNotIn(SET_DEFAULT, self.calls())
         self.assertIn('as you chose', result.stdout)
@@ -293,7 +321,7 @@ class BraveInstallTests(unittest.TestCase):
     def test_an_unset_default_is_switched_once(self):
         # No default set counts as one the person did not choose (groundwork-core).
         self.env['FIXTURE_DEFAULT_BROWSER'] = ''
-        result = self.run_install('--without-keyd', '--without-screen-sharing')
+        result = self.run_brave_step('--without-keyd', '--without-screen-sharing')
         self.assertIn(OMARCHY_SET_DEFAULT, self.calls())
         self.assertNotIn('migration default-browser-brave', result.stdout)
         self.assertEqual(result.stdout.count('Brave is the default browser.'), 1)
@@ -301,14 +329,14 @@ class BraveInstallTests(unittest.TestCase):
         # Once only: a default the person clears later is not switched again.
         (self.root / 'default-browser').unlink()
         self.reset_calls()
-        result = self.run_install('--without-keyd', '--without-screen-sharing')
+        result = self.run_brave_step('--without-keyd', '--without-screen-sharing')
         self.assertNotIn(OMARCHY_SET_DEFAULT, self.calls())
         self.assertIn('migration default-browser-brave', result.stdout)
         self.assertIn('the default is nothing', result.stdout)
 
     def test_a_default_other_than_chromium_is_only_offered(self):
         self.env['FIXTURE_DEFAULT_BROWSER'] = 'firefox'
-        result = self.run_install('--without-keyd', '--without-screen-sharing')
+        result = self.run_brave_step('--without-keyd', '--without-screen-sharing')
         self.assertNotIn(OMARCHY_SET_DEFAULT, self.calls())
         self.assertNotIn(SET_DEFAULT, self.calls())
         self.assertIn('migration default-browser-brave', result.stdout)
@@ -317,7 +345,7 @@ class BraveInstallTests(unittest.TestCase):
 
     def test_a_failed_default_change_is_one_line_and_setup_continues(self):
         self.env['FIXTURE_DEFAULT_BROWSER_STATUS'] = '1'
-        result = self.run_install('--without-keyd', '--without-screen-sharing')
+        result = self.run_brave_step('--without-keyd', '--without-screen-sharing')
         self.assertIn(OMARCHY_SET_DEFAULT, self.calls())
         self.assertIn('omarchy default browser brave failed, so the default browser was not changed. '
                       'Chromium stays the default.', result.stderr)
@@ -325,7 +353,7 @@ class BraveInstallTests(unittest.TestCase):
 
     def test_yes_makes_brave_the_default_and_a_no_is_saved(self):
         self.accept_once_then_restore_chromium()
-        output = self.run_in_terminal(['y'], '--without-keyd', '--without-screen-sharing')
+        output = self.run_brave_step_in_terminal(['y'], '--without-keyd', '--without-screen-sharing')
         self.assertIn('Migrate Brave now? [y/N]', output)
         self.assertIn('Brave is the default browser.', output)
         self.assertIn('Web apps open in Brave', output)
@@ -333,19 +361,19 @@ class BraveInstallTests(unittest.TestCase):
         self.assertNotIn('default-browser-brave', self.saved().get('declined_migrations', ''))
         self.reset_calls()
         (self.root / 'default-browser').write_text('chromium\n')
-        output = self.run_in_terminal(['n'], '--without-keyd', '--without-screen-sharing')
+        output = self.run_brave_step_in_terminal(['n'], '--without-keyd', '--without-screen-sharing')
         self.assertIn('will not ask again', output)
         self.assertIn('default-browser-brave', self.saved()['declined_migrations'])
         self.assertNotIn(SET_DEFAULT, self.calls())
         self.assertEqual((self.root / 'default-browser').read_text().strip(), 'chromium')
-        output = self.run_in_terminal(['y'], '--without-keyd', '--without-screen-sharing')
+        output = self.run_brave_step_in_terminal(['y'], '--without-keyd', '--without-screen-sharing')
         self.assertNotIn('Migrate Brave now? [y/N]', output)
         self.assertIn('as you chose', output)
 
     def test_update_prints_the_default_notice_once_and_does_not_ask(self):
         # A default the user changed after Groundwork set Brave is left alone.
         self.accept_once_then_restore_chromium()
-        result = self.run_update()
+        result = self.run_brave_step('--update')
         self.assertEqual(result.stdout.count('migration default-browser-brave'), 1)
         self.assertNotIn('[y/N]', result.stdout + result.stderr)
         self.assertNotIn(SET_DEFAULT, self.calls())
@@ -355,20 +383,20 @@ class BraveInstallTests(unittest.TestCase):
 
     def test_a_saved_decline_is_quiet_on_update(self):
         self.accept_once_then_restore_chromium()
-        self.run_in_terminal(['n'], '--without-keyd', '--without-screen-sharing')
+        self.run_brave_step_in_terminal(['n'], '--without-keyd', '--without-screen-sharing')
         self.reset_calls()
-        result = self.run_update()
+        result = self.run_brave_step('--update')
         self.assertNotIn('default-browser-brave', result.stdout + result.stderr)
         self.assertNotIn(SET_DEFAULT, self.calls())
 
     def test_rejected_version_is_not_installed_when_migrating_a_flatpak(self):
         self.env['FIXTURE_LOAD_ALIGN'] = '0x100'
-        self.run_install('--without-keyd', '--without-screen-sharing')
+        self.run_brave_step('--without-keyd', '--without-screen-sharing')
         self.assertIn('1.73.91-1', self.remembered('brave-rejected.json'))
         marker = self.flatpak_data()
         self.env['FIXTURE_LOAD_ALIGN'] = '0x10000'
         self.reset_calls()
-        result = self.run_install('--migrate-to-omarchy-installers', '--without-keyd', '--without-screen-sharing')
+        result = self.run_brave_step('--migrate-to-omarchy-installers', '--without-keyd', '--without-screen-sharing')
         self.assertNotIn(INSTALL_BRAVE, self.calls())
         self.assertNotIn(REMOVE_BRAVE, self.calls())
         self.assertIn('already failed', result.stderr)
@@ -382,14 +410,14 @@ class BraveInstallTests(unittest.TestCase):
 
     def test_flatpak_is_offered_and_migration_keeps_its_data(self):
         marker = self.flatpak_data()
-        result = self.run_install('--without-keyd', '--without-screen-sharing')
+        result = self.run_brave_step('--without-keyd', '--without-screen-sharing')
         self.assertNotIn(INSTALL_BRAVE, self.calls())
         self.assertIn('migration brave-flatpak', result.stdout)
         self.assertIn('the user Flatpak com.brave.Browser', result.stdout)
         self.assertEqual(marker.read_text(), 'flatpak data\n')
         self.assertTrue((self.root / 'brave-flatpak').exists())
         self.reset_calls()
-        result = self.run_install('--migrate-to-omarchy-installers', '--without-keyd', '--without-screen-sharing')
+        result = self.run_brave_step('--migrate-to-omarchy-installers', '--without-keyd', '--without-screen-sharing')
         self.assertIn(INSTALL_BRAVE, self.calls())
         self.assertNotIn(REMOVE_BRAVE, self.calls())
         self.assertFalse(any(call[0] == 'flatpak' and '--delete-data' in call for call in self.calls()))
@@ -405,7 +433,7 @@ class BraveInstallTests(unittest.TestCase):
         command = self.bin / 'brave'
         command.symlink_to(self.bin / 'stub')
         (self.root / 'pacman-owned').write_text(f'{command} other-pkg\n')
-        result = self.run_install('--without-keyd', '--without-screen-sharing')
+        result = self.run_brave_step('--without-keyd', '--without-screen-sharing')
         self.assertNotIn(INSTALL_BRAVE, self.calls())
         self.assertNotIn(REMOVE_BRAVE, self.calls())
         self.assertIn('which brave-bin does not own', result.stdout)
@@ -415,7 +443,7 @@ class BraveInstallTests(unittest.TestCase):
     def test_missing_installer_skips_brave(self):
         for name in ('omarchy-install-browser', 'omarchy-remove-browser', 'omarchy-default-browser'):
             (self.bin / name).unlink()
-        result = self.run_install('--without-keyd', '--without-screen-sharing')
+        result = self.run_brave_step('--without-keyd', '--without-screen-sharing')
         self.assertNotIn('Brave', result.stdout + result.stderr)
         self.assertFalse((self.bin / 'brave').exists())
         self.assertFalse(self.policy_file().exists())
@@ -423,18 +451,18 @@ class BraveInstallTests(unittest.TestCase):
 
     def test_installer_without_brave_support_skips_it(self):
         self.env['FIXTURE_BRAVE_INSTALLER_SUPPORTS'] = '0'
-        result = self.run_install('--without-keyd', '--without-screen-sharing')
+        result = self.run_brave_step('--without-keyd', '--without-screen-sharing')
         self.assertNotIn(INSTALL_BRAVE, self.calls())
         self.assertNotIn('migration brave-flatpak', result.stdout)
         self.assertNotIn('migration default-browser-brave', result.stdout)
         self.assertFalse((self.bin / 'brave').exists())
 
     def test_a_changed_version_is_checked_again(self):
-        self.run_install('--without-keyd', '--without-screen-sharing')
+        self.run_brave_step('--without-keyd', '--without-screen-sharing')
         version = self.root / 'pacman-installed/brave-bin.version'
         version.write_text('1.74.0-1\n')
         self.reset_calls()
-        self.run_install('--without-keyd', '--without-screen-sharing')
+        self.run_brave_step('--without-keyd', '--without-screen-sharing')
         self.assertNotIn(INSTALL_BRAVE, self.calls())
         self.assertIn(['pacman', '-Qlq', 'brave-bin'], self.calls())
         self.assertIn(self.launch_call()[0], ('brave',))
@@ -442,23 +470,23 @@ class BraveInstallTests(unittest.TestCase):
         self.assertNotIn('1.74.0-1', self.remembered('brave-rejected.json'))
 
     def test_a_changed_version_that_fails_is_not_removed(self):
-        self.run_install('--without-keyd', '--without-screen-sharing')
+        self.run_brave_step('--without-keyd', '--without-screen-sharing')
         (self.root / 'pacman-installed/brave-bin.version').write_text('1.74.0-1\n')
         self.env['FIXTURE_LOAD_ALIGN'] = '0x100'
         self.reset_calls()
-        result = self.run_install('--without-keyd', '--without-screen-sharing')
+        result = self.run_brave_step('--without-keyd', '--without-screen-sharing')
         self.assertNotIn(REMOVE_BRAVE, self.calls())
         self.assertIn('not aligned', result.stderr)
         self.assertIn('1.74.0-1', self.remembered('brave-rejected.json'))
         self.assertTrue((self.bin / 'brave').exists())
 
     def test_a_failed_recheck_does_not_say_chromium_stays_the_default(self):
-        self.run_install('--without-keyd', '--without-screen-sharing')
+        self.run_brave_step('--without-keyd', '--without-screen-sharing')
         (self.root / 'default-browser').write_text('brave\n')
         (self.root / 'pacman-installed/brave-bin.version').write_text('1.74.0-1\n')
         self.env['FIXTURE_LOAD_ALIGN'] = '0x100'
         self.reset_calls()
-        result = self.run_install('--without-keyd', '--without-screen-sharing')
+        result = self.run_brave_step('--without-keyd', '--without-screen-sharing')
         text = result.stdout + result.stderr
         self.assertIn('Brave stays the default.', text)
         self.assertIn('omarchy default browser chromium', text)
@@ -536,14 +564,14 @@ class BraveInstallTests(unittest.TestCase):
         self.assertFalse((self.bin / 'brave').exists())
 
     def test_policy_symlink_is_refused_and_neighbor_files_stay(self):
-        self.run_install('--without-keyd', '--without-screen-sharing')
+        self.run_brave_step('--without-keyd', '--without-screen-sharing')
         managed = self.policy_file().parent
         (managed / 'omarchy.json').write_text('{"omarchy": true}\n')
         (managed / 'color.json').write_text('{"color": true}\n')
         self.policy_file().unlink()
         self.policy_file().symlink_to(managed / 'omarchy.json')
         self.reset_calls()
-        result = self.run_install('--without-keyd', '--without-screen-sharing', success=False)
+        result = self.run_brave_step('--without-keyd', '--without-screen-sharing', success=False)
         self.assertIn('Refusing to write Brave policy through a symlink', result.stderr)
         self.assertTrue(self.policy_file().is_symlink())
         self.assertEqual((managed / 'omarchy.json').read_text(), '{"omarchy": true}\n')
@@ -552,7 +580,7 @@ class BraveInstallTests(unittest.TestCase):
 
     def test_remove_failure_names_the_command_and_keeps_chromium(self):
         self.env.update(FIXTURE_LOAD_ALIGN='0x100', FIXTURE_BRAVE_REMOVE_STATUS='1')
-        result = self.run_install('--without-keyd', '--without-screen-sharing')
+        result = self.run_brave_step('--without-keyd', '--without-screen-sharing')
         self.assertIn(REMOVE_BRAVE, self.calls())
         self.assertIn('Could not remove the Brave browser this run added.', result.stderr)
         self.assertIn('omarchy-remove-browser brave', result.stderr)
@@ -582,7 +610,7 @@ class BraveInstallTests(unittest.TestCase):
         self.assertEqual(self.remembered('brave-rejected.json'), [])
 
     def test_matching_policy_with_the_wrong_owner_is_chowned(self):
-        self.run_install('--without-keyd', '--without-screen-sharing')
+        self.run_brave_step('--without-keyd', '--without-screen-sharing')
         before = self.policy_file().read_bytes()
         owners = json.loads((self.root / 'ownership.json').read_text())
         for path in (self.root / 'etc/brave', self.root / 'etc/brave/policies',
@@ -593,7 +621,7 @@ class BraveInstallTests(unittest.TestCase):
         self.assertEqual(stat.stdout.strip(), 'root:root')
         (self.root / 'ownership.json').unlink()
         self.reset_calls()
-        self.run_install('--without-keyd', '--without-screen-sharing')
+        self.run_brave_step('--without-keyd', '--without-screen-sharing')
         self.assertEqual(self.policy_file().read_bytes(), before)
         chowns = [call for call in self.calls() if call[:3] == ['sudo', 'chown', 'root:root']]
         self.assertEqual(len(chowns), 1)
@@ -608,7 +636,7 @@ class BraveInstallTests(unittest.TestCase):
                 path = self.state(name)
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(payload)
-                result = self.run_install('--without-keyd', '--without-screen-sharing', success=False)
+                result = self.run_brave_step('--without-keyd', '--without-screen-sharing', success=False)
                 self.assertIn(str(path), result.stderr)
                 self.assertIn('before installing Brave', result.stderr)
                 self.assertNotIn(INSTALL_BRAVE, self.calls())
@@ -634,7 +662,7 @@ class BraveInstallTests(unittest.TestCase):
     def test_no_elf_is_remembered_and_removed(self):
         # No ELF is a remembered alignment failure: nothing was shown to load.
         self.env['FIXTURE_BRAVE_NO_ELF'] = '1'
-        result = self.run_install('--without-keyd', '--without-screen-sharing')
+        result = self.run_brave_step('--without-keyd', '--without-screen-sharing')
         self.assertIn('installed no ELF file', result.stderr)
         self.assertIn(REMOVE_BRAVE, self.calls())
         self.assertIn('1.73.91-1', self.remembered('brave-rejected.json'))
@@ -647,7 +675,7 @@ class BraveInstallTests(unittest.TestCase):
         chrome.write_text('#!/bin/sh\nexit 0\n')
         chrome.chmod(0o755)
         self.env['FIXTURE_DEFAULT_BROWSER'] = 'chrome'
-        result = self.run_install('--without-keyd', '--without-screen-sharing')
+        result = self.run_brave_step('--without-keyd', '--without-screen-sharing')
         self.assertIn(OMARCHY_SET_DEFAULT, self.calls())
         self.assertEqual((self.root / 'default-browser').read_text().strip(), 'brave')
         manifest = self.root / 'usr/share/chromium/extensions' / f'{EXTENSION_ID}.json'
@@ -663,7 +691,7 @@ class BraveInstallTests(unittest.TestCase):
         chrome.write_text('#!/bin/sh\nexit 0\n')
         chrome.chmod(0o755)
         self.env['FIXTURE_DEFAULT_BROWSER'] = 'google-chrome'
-        result = self.run_install('--without-keyd', '--without-screen-sharing')
+        result = self.run_brave_step('--without-keyd', '--without-screen-sharing')
         self.assertIn(OMARCHY_SET_DEFAULT, self.calls())
         self.assertEqual((self.root / 'default-browser').read_text().strip(), 'brave')
         self.assertIn('omarchy default browser chrome', result.stdout)

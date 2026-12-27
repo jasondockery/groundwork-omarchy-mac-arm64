@@ -267,7 +267,7 @@ class HostToolsTests(unittest.TestCase):
         """update-all runs groundwork-doctor --brief afterwards, so install_shellcheck does not repeat the fix."""
         apply = (REPO / 'scripts/apply-layer.sh').read_text()
         start = apply.index('doctor_report_follows() {')
-        end = apply.index('\ninstall_shellcheck\n', start)
+        end = apply.index('\n}\n', apply.index('install_shellcheck() {', start)) + 2
         functions = apply[start:end]
         (self.bin / 'shellcheck').unlink()
         self.stub('omarchy', '#!/bin/sh\nexit 1\n')

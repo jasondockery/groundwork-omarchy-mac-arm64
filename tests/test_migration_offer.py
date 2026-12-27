@@ -3,6 +3,7 @@
 These reuse the isolated installer fixture from test_install_keyd. Nothing here
 runs pacman, flatpak, omarchy, or sudo on the host.
 """
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -79,6 +80,31 @@ class MigrationOfferTests(unittest.TestCase):
     # Same private PATH, home, and fixture stubs as the installer tests.
     setUp = base.InstallKeydTests.setUp
     calls = base.InstallKeydTests.calls
+    run_apply_step = base.InstallKeydTests.run_apply_step
+
+    BITWARDEN_STEP = '''
+apply_bitwarden_step
+register_choices
+saved_declines=$declined_migrations
+apply_bitwarden_migration_step
+save_declined_migrations
+if [[ $migrate_requested -eq 1 && $migration_offered -eq 0 ]]; then
+  echo "No app has a migration this layer can run. Nothing was migrated."
+fi
+if [[ $migration_failed -eq 1 ]]; then
+  echo "A migration to Omarchy's installer did not finish. The rest of setup was applied and saved. Fix the error above, then rerun." >&2
+  exit 1
+fi
+if [[ $updating -eq 0 && $bitwarden_ready -eq 0 ]]; then
+  echo "Bitwarden desktop was not installed."
+fi
+'''
+
+    def run_bitwarden_step(self, *args, success=True):
+        return self.run_apply_step(self.BITWARDEN_STEP, *args, success=success)
+
+    def run_bitwarden_step_in_terminal(self, answers, *args, success=True):
+        return self.run_apply_step_in_terminal(answers, self.BITWARDEN_STEP, *args, success=success)
 
     def run_install(self, *args, success=True):
         result = subprocess.run(['bash', str(REPO / 'install.sh'), *args],
@@ -96,6 +122,23 @@ class MigrationOfferTests(unittest.TestCase):
         command = command or ['bash', str(REPO / 'install.sh'), *args]
         result = subprocess.run([sys.executable, '-c', PTY_HELPER, json.dumps(answers), *command],
                                 env=self.env, capture_output=True, timeout=30)
+        self.assertEqual(result.returncode == 0, success, result.stdout.decode(errors='replace') + result.stderr.decode(errors='replace'))
+        self.terminal_status = result.returncode
+        return result.stdout.decode(errors='replace')
+
+    def run_apply_step_in_terminal(self, answers, body, *args, success=True, prepare_brave=False):
+        env = dict(self.env, GROUNDWORK_APPLY_SOURCE_ONLY='1')
+        preamble = f'source "{REPO}/scripts/apply-layer.sh" "$@"\n'
+        if prepare_brave:
+            preamble += 'trap cleanup EXIT\nprepare_brave_render_sources\n'
+        command = ['bash', '-c', preamble + body + '\n', 'apply-step', *args]
+        lock_path = self.root / 'home/.local/state/groundwork/update.lock'
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        with lock_path.open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            env['GROUNDWORK_OMARCHY_LOCK_FD'] = str(lock.fileno())
+            result = subprocess.run([sys.executable, '-c', PTY_HELPER, json.dumps(answers), *command],
+                                    env=env, capture_output=True, timeout=30, pass_fds=(lock.fileno(),))
         self.assertEqual(result.returncode == 0, success, result.stdout.decode(errors='replace') + result.stderr.decode(errors='replace'))
         self.terminal_status = result.returncode
         return result.stdout.decode(errors='replace')
@@ -148,7 +191,7 @@ class MigrationOfferTests(unittest.TestCase):
 
     def test_proven_absence_installs_the_flatpak(self):
         (self.bin / 'pacman').symlink_to(self.bin / 'stub')
-        result = self.run_install()
+        result = self.run_bitwarden_step()
         self.assertIn(FLATPAK_INSTALL, self.calls())
         self.assertTrue((self.root / 'bitwarden-flatpak').exists())
         self.assertNotIn('could not be read', result.stderr)
@@ -166,7 +209,7 @@ class MigrationOfferTests(unittest.TestCase):
     def test_missing_repository_is_not_a_missing_package(self):
         (self.bin / 'pacman').symlink_to(self.bin / 'stub')
         self.env['FIXTURE_PACMAN_SI'] = 'missing-repo'
-        result = self.run_install()
+        result = self.run_bitwarden_step()
         self.assertNotIn(FLATPAK_INSTALL, self.calls())
         self.assertFalse((self.root / 'bitwarden-flatpak').exists())
         self.assertIn('pacman -Si bitwarden could not be read', result.stderr)
@@ -192,7 +235,7 @@ class MigrationOfferTests(unittest.TestCase):
     def test_package_without_its_command_is_dropped_and_the_flatpak_stays_absent(self):
         self.feed_has_native_bitwarden()
         self.env['FIXTURE_BITWARDEN_NO_COMMAND'] = '1'
-        result = self.run_install()
+        result = self.run_bitwarden_step()
         calls = self.calls()
         self.assertIn(NATIVE_ADD, calls)
         self.assertIn(NATIVE_DROP, calls)
@@ -208,7 +251,7 @@ class MigrationOfferTests(unittest.TestCase):
     def test_package_without_elf_files_is_dropped_and_the_flatpak_stays_absent(self):
         self.feed_has_native_bitwarden()
         self.env['FIXTURE_BITWARDEN_NO_ELF'] = '1'
-        result = self.run_install()
+        result = self.run_bitwarden_step()
         self.assertIn(NATIVE_DROP, self.calls())
         self.assertNotIn(FLATPAK_INSTALL, self.calls())
         self.assertFalse((self.root / 'bitwarden-flatpak').exists())
@@ -218,7 +261,7 @@ class MigrationOfferTests(unittest.TestCase):
     def test_failed_package_add_leaves_the_flatpak_absent(self):
         self.feed_has_native_bitwarden()
         self.env['FIXTURE_BITWARDEN_ADD_STATUS'] = '1'
-        result = self.run_install()
+        result = self.run_bitwarden_step()
         self.assertIn(NATIVE_ADD, self.calls())
         self.assertNotIn(NATIVE_DROP, self.calls())
         self.assertNotIn(FLATPAK_INSTALL, self.calls())
@@ -228,7 +271,7 @@ class MigrationOfferTests(unittest.TestCase):
 
     def test_misaligned_package_is_dropped_and_the_flatpak_stays_absent(self):
         self.feed_has_native_bitwarden(align='0x800')
-        result = self.run_install()
+        result = self.run_bitwarden_step()
         calls = self.calls()
         self.assertIn(['pacman', '-Qlq', 'bitwarden'], calls)
         self.assertIn(NATIVE_DROP, calls)
@@ -241,7 +284,7 @@ class MigrationOfferTests(unittest.TestCase):
     def test_no_native_package_keeps_the_flatpak_and_offers_nothing(self):
         (self.bin / 'pacman').symlink_to(self.bin / 'stub')
         data = self.seed_bitwarden_flatpak()
-        result = self.run_install('--migrate-to-omarchy-installers')
+        result = self.run_bitwarden_step('--migrate-to-omarchy-installers')
         self.assert_not_migrated()
         self.assertNotIn(FLATPAK_INSTALL, self.calls())
         self.assertNotIn('Bitwarden desktop is installed as', result.stdout)
@@ -252,7 +295,7 @@ class MigrationOfferTests(unittest.TestCase):
     def test_existing_native_bitwarden_is_reused_without_an_offer(self):
         self.feed_has_native_bitwarden()
         (self.bin / 'bitwarden-desktop').symlink_to(self.bin / 'stub')
-        result = self.run_install()
+        result = self.run_bitwarden_step()
         self.assertNotIn(NATIVE_ADD, self.calls())
         self.assertNotIn(FLATPAK_INSTALL, self.calls())
         self.assertNotIn('Bitwarden desktop is installed as', result.stdout)
@@ -262,7 +305,7 @@ class MigrationOfferTests(unittest.TestCase):
     def test_without_a_terminal_setup_prints_one_notice_and_changes_nothing(self):
         self.feed_has_native_bitwarden()
         self.seed_bitwarden_flatpak()
-        result = self.run_install()
+        result = self.run_bitwarden_step()
         self.assert_not_migrated()
         notices = [line for line in result.stdout.splitlines() if line.startswith('Bitwarden desktop is installed as')]
         self.assertEqual(len(notices), 1, result.stdout)
@@ -302,21 +345,21 @@ class MigrationOfferTests(unittest.TestCase):
     def test_interactive_decline_is_saved_and_not_asked_again(self):
         self.feed_has_native_bitwarden()
         data = self.seed_bitwarden_flatpak()
-        output = self.run_in_terminal(['n'])
+        output = self.run_bitwarden_step_in_terminal(['n'])
         self.assertEqual(output.count('[y/N]'), 1, output)
         self.assertIn('Setup will not ask again', output)
         self.assertIn('flatpak --user uninstall com.bitwarden.desktop', output)
         self.assert_not_migrated()
         self.assertEqual(self.saved()['declined_migrations'], ['bitwarden-flatpak'])
         self.reset_calls()
-        output = self.run_in_terminal(['y'])
+        output = self.run_bitwarden_step_in_terminal(['y'])
         self.assertNotIn('[y/N]', output)
         self.assertIn('stays on the user Flatpak com.bitwarden.desktop, as you chose', output)
         self.assert_not_migrated()
         self.assertEqual(self.saved()['declined_migrations'], ['bitwarden-flatpak'])
         # Routine updates stay silent about a declined offer.
         self.reset_calls()
-        update = self.run_update()
+        update = self.run_bitwarden_step('--update')
         self.assertNotIn('Bitwarden desktop', update.stdout)
         self.assertNotIn('Flatpak update', update.stdout)
         self.assertNotIn(['flatpak', '--user', 'update', '--noninteractive', 'com.bitwarden.desktop'], self.calls())
@@ -326,14 +369,14 @@ class MigrationOfferTests(unittest.TestCase):
     def test_enter_takes_the_default_no(self):
         self.feed_has_native_bitwarden()
         self.seed_bitwarden_flatpak()
-        self.run_in_terminal([''])
+        self.run_bitwarden_step_in_terminal([''])
         self.assert_not_migrated()
         self.assertEqual(self.saved()['declined_migrations'], ['bitwarden-flatpak'])
 
     def test_end_of_input_keeps_the_app_and_is_not_remembered(self):
         self.feed_has_native_bitwarden()
         self.seed_bitwarden_flatpak()
-        output = self.run_in_terminal(['EOF'])
+        output = self.run_bitwarden_step_in_terminal(['EOF'])
         self.assertIn('Setup asks again next time', output)
         self.assert_not_migrated()
         self.assertNotIn('declined_migrations', self.saved())
@@ -355,7 +398,7 @@ class MigrationOfferTests(unittest.TestCase):
         self.feed_has_native_bitwarden()
         self.seed_bitwarden_flatpak()
         self.env['GROUNDWORK_MIGRATION_PROMPT_SECONDS'] = '1'
-        output = self.run_in_terminal(['WAIT'], '--without-screen-sharing')
+        output = self.run_bitwarden_step_in_terminal(['WAIT'], '--without-screen-sharing')
         self.assertIn('No answer within 1 seconds', output)
         self.assertIn('(migration bitwarden-flatpak). To migrate, run:', output)
         self.assert_not_migrated()
@@ -367,7 +410,7 @@ class MigrationOfferTests(unittest.TestCase):
         self.seed_bitwarden_flatpak()
         # Under 300 seconds of the apply deadline left: report instead of asking.
         self.env['GROUNDWORK_TEST_APPLY_DEADLINE_SECONDS'] = '250'
-        output = self.run_in_terminal(['y'])
+        output = self.run_bitwarden_step_in_terminal(['y'])
         self.assertNotIn('[y/N]', output)
         self.assertIn('Too little of this setup run is left', output)
         self.assertIn('(migration bitwarden-flatpak)', output)
@@ -378,7 +421,7 @@ class MigrationOfferTests(unittest.TestCase):
         self.feed_has_native_bitwarden()
         self.seed_bitwarden_flatpak()
         self.env['GROUNDWORK_TEST_APPLY_DEADLINE_SECONDS'] = '600'
-        output = self.run_in_terminal(['n'])
+        output = self.run_bitwarden_step_in_terminal(['n'])
         self.assertIn('[y/N]', output)
         self.assertEqual(self.saved()['declined_migrations'], ['bitwarden-flatpak'])
 
@@ -386,7 +429,7 @@ class MigrationOfferTests(unittest.TestCase):
         self.feed_has_native_bitwarden()
         self.seed_bitwarden_flatpak()
         self.env['PTY_STDERR_FILE'] = str(self.root / 'stderr.log')
-        output = self.run_in_terminal(['y'])
+        output = self.run_bitwarden_step_in_terminal(['y'])
         self.assertNotIn('[y/N]', output)
         self.assertIn('(migration bitwarden-flatpak)', output)
         self.assert_not_migrated()
@@ -394,7 +437,7 @@ class MigrationOfferTests(unittest.TestCase):
     def test_invalid_answer_is_asked_again(self):
         self.feed_has_native_bitwarden()
         self.seed_bitwarden_flatpak()
-        output = self.run_in_terminal(['maybe', 'n'])
+        output = self.run_bitwarden_step_in_terminal(['maybe', 'n'])
         self.assertEqual(output.count('[y/N]'), 2, output)
         self.assertIn('Answer y or n.', output)
         self.assert_not_migrated()
@@ -417,7 +460,7 @@ class MigrationOfferTests(unittest.TestCase):
         self.feed_has_native_bitwarden()
         data = self.seed_bitwarden_flatpak()
         self.seed_native_bitwarden_package()
-        self.run_install('--migrate-to-omarchy-installers')
+        self.run_bitwarden_step('--migrate-to-omarchy-installers')
         self.assertNotIn(NATIVE_ADD, self.calls())
         self.assertIn(FLATPAK_UNINSTALL, self.calls())
         self.assertFalse((self.root / 'bitwarden-flatpak').exists())
@@ -434,7 +477,7 @@ class MigrationOfferTests(unittest.TestCase):
                 wrapper.write_text('#!/bin/sh\nexec flatpak run com.bitwarden.desktop "$@"\n')
                 wrapper.chmod(0o755)
                 try:
-                    result = self.run_install('--migrate-to-omarchy-installers', success=False)
+                    result = self.run_bitwarden_step('--migrate-to-omarchy-installers', success=False)
                     self.assertIn(f'{wrapper} is not from Omarchy\'s bitwarden package', result.stderr)
                     self.assertNotIn(FLATPAK_UNINSTALL, self.calls())
                     self.assertNotIn(NATIVE_ADD, self.calls())
@@ -446,7 +489,7 @@ class MigrationOfferTests(unittest.TestCase):
     def test_misaligned_package_keeps_the_flatpak_and_drops_only_what_it_added(self):
         self.feed_has_native_bitwarden(align='0x800')
         self.seed_bitwarden_flatpak()
-        result = self.run_install('--migrate-to-omarchy-installers', success=False)
+        result = self.run_bitwarden_step('--migrate-to-omarchy-installers', success=False)
         self.assertIn(NATIVE_ADD, self.calls())
         self.assertIn(NATIVE_DROP, self.calls())
         self.assertNotIn(FLATPAK_UNINSTALL, self.calls())
@@ -491,11 +534,11 @@ class MigrationOfferTests(unittest.TestCase):
         self.feed_has_native_bitwarden(align='0x800')
         self.seed_bitwarden_flatpak()
         self.seed_native_bitwarden_package()
-        self.run_install('--migrate-to-omarchy-installers', success=False)
+        self.run_bitwarden_step('--migrate-to-omarchy-installers', success=False)
         self.assertEqual(self.rejected(), ['2026.10.1-1'])
         self.assertTrue((self.root / 'pacman-installed/bitwarden').exists())
         self.reset_calls()
-        result = self.run_install('--migrate-to-omarchy-installers')
+        result = self.run_bitwarden_step('--migrate-to-omarchy-installers')
         self.assertIn('Nothing was migrated.', result.stdout)
         self.assertNotIn('Bitwarden desktop is installed as', result.stdout)
         self.assertNotIn(FLATPAK_UNINSTALL, self.calls())
@@ -503,7 +546,7 @@ class MigrationOfferTests(unittest.TestCase):
     def test_failed_package_add_is_not_remembered(self):
         self.feed_has_native_bitwarden()
         self.env['FIXTURE_BITWARDEN_ADD_STATUS'] = '1'
-        self.run_install()
+        self.run_bitwarden_step()
         self.assertEqual(self.rejected(), [])
 
     def test_command_owned_by_another_package_is_not_the_package(self):
@@ -512,7 +555,7 @@ class MigrationOfferTests(unittest.TestCase):
         self.seed_native_bitwarden_package()
         owned = self.root / 'pacman-owned'
         owned.write_text(owned.read_text().replace(' bitwarden\n', ' bitwarden-launcher\n'))
-        result = self.run_install('--migrate-to-omarchy-installers', success=False)
+        result = self.run_bitwarden_step('--migrate-to-omarchy-installers', success=False)
         self.assertIn("is not from Omarchy's bitwarden package", result.stderr)
         self.assertNotIn(FLATPAK_UNINSTALL, self.calls())
         self.assertTrue((self.root / 'bitwarden-flatpak').exists())
@@ -521,7 +564,7 @@ class MigrationOfferTests(unittest.TestCase):
         self.feed_has_native_bitwarden(align='0x800')
         self.seed_bitwarden_flatpak()
         self.seed_native_bitwarden_package()
-        self.run_install('--migrate-to-omarchy-installers', success=False)
+        self.run_bitwarden_step('--migrate-to-omarchy-installers', success=False)
         self.assertNotIn(NATIVE_ADD, self.calls())
         self.assertNotIn(NATIVE_DROP, self.calls())
         self.assertNotIn(FLATPAK_UNINSTALL, self.calls())
@@ -532,10 +575,10 @@ class MigrationOfferTests(unittest.TestCase):
     def test_flag_migrates_without_a_terminal_and_clears_a_saved_decline(self):
         self.feed_has_native_bitwarden()
         data = self.seed_bitwarden_flatpak()
-        self.run_in_terminal(['n'])
+        self.run_bitwarden_step_in_terminal(['n'])
         self.assertEqual(self.saved()['declined_migrations'], ['bitwarden-flatpak'])
         self.reset_calls()
-        result = self.run_install('--migrate-to-omarchy-installers')
+        result = self.run_bitwarden_step('--migrate-to-omarchy-installers')
         self.assertIn('Migrating Bitwarden desktop', result.stdout)
         self.assert_migrated(data)
         self.assertNotIn('declined_migrations', self.saved())
@@ -543,7 +586,7 @@ class MigrationOfferTests(unittest.TestCase):
     def test_flag_with_nothing_to_migrate_leaves_cursor_alone(self):
         self.feed_has_native_bitwarden()
         (self.bin / 'bitwarden-desktop').symlink_to(self.bin / 'stub')
-        result = self.run_install('--migrate-to-omarchy-installers')
+        result = self.run_bitwarden_step('--migrate-to-omarchy-installers')
         self.assertIn('Nothing was migrated.', result.stdout)
         calls = self.calls()
         self.assertFalse(any(call[0] in ('cursor', 'omarchy-install-cursor') for call in calls))
@@ -556,7 +599,7 @@ class MigrationOfferTests(unittest.TestCase):
         self.feed_has_native_bitwarden()
         self.seed_bitwarden_flatpak()
         self.env['FIXTURE_FLATPAK_RUNNING'] = 'io.freetubeapp.FreeTube\ncom.bitwarden.desktop'
-        result = self.run_install('--migrate-to-omarchy-installers', success=False)
+        result = self.run_bitwarden_step('--migrate-to-omarchy-installers', success=False)
         self.assertIn('Quit Bitwarden', result.stderr)
         self.assert_not_migrated()
         self.assertIn('rest of setup was applied and saved', result.stderr)
@@ -578,7 +621,7 @@ class MigrationOfferTests(unittest.TestCase):
         self.feed_has_native_bitwarden()
         self.seed_bitwarden_flatpak()
         self.env['FIXTURE_FLATPAK_PS_STATUS'] = '1'
-        result = self.run_install('--migrate-to-omarchy-installers', success=False)
+        result = self.run_bitwarden_step('--migrate-to-omarchy-installers', success=False)
         self.assertIn('flatpak ps failed', result.stderr)
         self.assert_not_migrated()
 
@@ -586,7 +629,7 @@ class MigrationOfferTests(unittest.TestCase):
         self.feed_has_native_bitwarden()
         self.seed_bitwarden_flatpak()
         self.env['FIXTURE_FLATPAK_UNINSTALL_STATUS'] = '1'
-        result = self.run_install('--migrate-to-omarchy-installers', success=False)
+        result = self.run_bitwarden_step('--migrate-to-omarchy-installers', success=False)
         self.assertIn('Finish with: flatpak --user uninstall com.bitwarden.desktop', result.stderr)
         self.assertTrue((self.root / 'bitwarden-flatpak').exists())
 
@@ -614,6 +657,10 @@ class CursorNoticeTests(unittest.TestCase):
     setUp = base.InstallKeydTests.setUp
     calls = base.InstallKeydTests.calls
     run_install = MigrationOfferTests.run_install
+    run_apply_step = base.InstallKeydTests.run_apply_step
+
+    def run_cursor_notice_step(self, *args, success=True):
+        return self.run_apply_step('apply_cursor_notice_step', *args, success=success, skip_prefs=True)
 
     def feed(self, owned):
         (self.bin / 'pacman').symlink_to(self.bin / 'stub')
@@ -629,7 +676,7 @@ class CursorNoticeTests(unittest.TestCase):
 
     def test_package_owned_cursor_gets_no_notice(self):
         self.feed(owned=True)
-        result = self.run_install('--migrate-to-omarchy-installers')
+        result = self.run_cursor_notice_step('--migrate-to-omarchy-installers')
         self.assertIn(['pacman', '-Qo', str(self.bin / 'cursor')], self.calls())
         self.assertNotIn('Cursor is installed as', result.stdout)
         self.assert_cursor_untouched()
@@ -658,7 +705,7 @@ class CursorNoticeTests(unittest.TestCase):
                 else:
                     (self.bin / 'omarchy-install-cursor').unlink()
                     self.env['FIXTURE_FEED'] = ''
-                result = self.run_install()
+                result = self.run_cursor_notice_step()
                 self.assertNotIn('Cursor is installed as', result.stdout)
                 self.assert_cursor_untouched()
 
