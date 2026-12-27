@@ -348,6 +348,37 @@ class BitwardenProbeTests(FeedWatchFixture):
         self.assertIn('Bitwarden desktop (bitwarden-desktop)', result.stdout)
         self.assertIn('Groundwork no longer needs its own install', result.stdout)
 
+    def test_skip_migration_suppresses_bitwarden_offer_only_when_requested(self):
+        self.install_flatpak('com.bitwarden.desktop')
+        # Standalone run without --skip-migration still reports Bitwarden.
+        standalone = self.run_watch('report', '--brief')
+        self.assertEqual(standalone.returncode, 0, standalone.stderr)
+        self.assertIn('Bitwarden desktop (bitwarden-desktop)', standalone.stdout)
+
+        # Suppressing bitwarden-flatpak silences Bitwarden and the brief footer when no other app has an offer.
+        suppressed = self.run_watch('report', '--brief', '--skip-migration', 'bitwarden-flatpak')
+        self.assertEqual(suppressed.returncode, 0, suppressed.stderr)
+        self.assertEqual(suppressed.stdout, '')
+
+        # Full and JSON reports record the suppression reason honestly.
+        full = self.run_watch('report', '--skip-migration', 'bitwarden-flatpak')
+        self.assertEqual(full.returncode, 0, full.stderr)
+        self.assertIn('Offer already reported earlier in this run.', full.stdout)
+        raw = self.run_watch('report', '--json', '--skip-migration', 'bitwarden-flatpak')
+        self.assertEqual(raw.returncode, 0, raw.stderr)
+        apps = {app['id']: app for app in json.loads(raw.stdout)['apps']}
+        self.assertTrue(apps['bitwarden-desktop']['offer']['dismissed'])
+        self.assertEqual(apps['bitwarden-desktop']['offer']['dismissed_by'], 'already_reported')
+
+        # Other offers still print when only bitwarden-flatpak is skipped.
+        write_db(self.sync / 'omarchy.db', {'bitwarden': '2026.10.4-1', 'freetube': '0.23.0-1'})
+        self.install_flatpak('io.freetubeapp.FreeTube')
+        mixed = self.run_watch('report', '--brief', '--skip-migration', 'bitwarden-flatpak')
+        self.assertEqual(mixed.returncode, 0, mixed.stderr)
+        self.assertNotIn('Bitwarden desktop', mixed.stdout)
+        self.assertIn('FreeTube (freetube)', mixed.stdout)
+        self.assertIn('Details and commands:', mixed.stdout)
+
 
 class ShellcheckProbeTests(FeedWatchFixture):
     def setUp(self):

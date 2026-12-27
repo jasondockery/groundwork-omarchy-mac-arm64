@@ -2575,6 +2575,9 @@ print_migration_notice() {
   local id=$1 app=$2 current=$3 preferred=$4 command
   printf -v command 'cd %q && ./install.sh --migrate-to-omarchy-installers' "$root"
   echo "$app is installed as $current; Omarchy's preferred method is $preferred (migration $id). To migrate, run: $command"
+  if [[ -n ${GROUNDWORK_MIGRATION_NOTICES_FILE:-} && ! -L $GROUNDWORK_MIGRATION_NOTICES_FILE ]]; then
+    printf '%s\n' "$id" >>"$GROUNDWORK_MIGRATION_NOTICES_FILE" 2>/dev/null || true
+  fi
 }
 # Seconds the prompt may wait, or 0 to skip it. A yes must leave the move at
 # least 180 seconds of the apply deadline that setup passes in, so under 300

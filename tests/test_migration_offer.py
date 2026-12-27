@@ -287,6 +287,41 @@ class MigrationOfferTests(unittest.TestCase):
         self.assertNotIn(['flatpak', '--user', 'update', '--noninteractive', 'com.bitwarden.desktop'], self.calls())
         self.assert_not_migrated()
 
+    def test_update_records_printed_migration_notice_only_when_printed_and_not_symlink(self):
+        self.feed_has_native_bitwarden()
+        self.seed_bitwarden_flatpak()
+        self.run_install('--without-keyd', '--without-screen-sharing')
+
+        notices_file = self.root / 'migration-notices.txt'
+        notices_file.touch()
+        env = dict(self.env, GROUNDWORK_MIGRATION_NOTICES_FILE=str(notices_file))
+        result = subprocess.run(['python3', str(REPO / 'scripts/groundwork-update.py'), 'setup', str(REPO), '--update'],
+                                env=env, capture_output=True, text=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('Bitwarden desktop is installed as the user Flatpak com.bitwarden.desktop', result.stdout)
+        self.assertIn('./install.sh --migrate-to-omarchy-installers', result.stdout)
+        self.assertEqual(notices_file.read_text().splitlines(), ['bitwarden-flatpak'])
+
+        # A symlink at GROUNDWORK_MIGRATION_NOTICES_FILE is never written through.
+        target = self.root / 'symlink-target.txt'
+        target.write_text('untouched\n')
+        link = self.root / 'migration-notices-link.txt'
+        link.symlink_to(target)
+        env_link = dict(self.env, GROUNDWORK_MIGRATION_NOTICES_FILE=str(link))
+        result_link = subprocess.run(['python3', str(REPO / 'scripts/groundwork-update.py'), 'setup', str(REPO), '--update'],
+                                     env=env_link, capture_output=True, text=True, timeout=20)
+        self.assertEqual(result_link.returncode, 0, result_link.stdout + result_link.stderr)
+        self.assertEqual(target.read_text(), 'untouched\n')
+
+        # A declined migration stays quiet during --update and records nothing.
+        self.run_in_terminal(['n'])
+        notices_file.write_text('')
+        declined = subprocess.run(['python3', str(REPO / 'scripts/groundwork-update.py'), 'setup', str(REPO), '--update'],
+                                  env=env, capture_output=True, text=True, timeout=20)
+        self.assertEqual(declined.returncode, 0, declined.stdout + declined.stderr)
+        self.assertNotIn('Bitwarden desktop is installed as', declined.stdout)
+        self.assertEqual(notices_file.read_text(), '')
+
     def test_update_rejects_the_migration_flag(self):
         result = subprocess.run(['python3', str(REPO / 'scripts/groundwork-update.py'), 'setup', str(REPO),
                                  '--update', '--migrate-to-omarchy-installers'],

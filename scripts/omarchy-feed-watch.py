@@ -433,7 +433,7 @@ def wanted_packages(apps):
     return wanted
 
 
-def evaluate(apps, packages, installers, state, declined, today, pacman='pacman'):
+def evaluate(apps, packages, installers, state, declined, today, pacman='pacman', skipped_migrations=()):
     results = []
     for app in apps:
         providers, unknown, listed = [], False, set()
@@ -474,6 +474,8 @@ def evaluate(apps, packages, installers, state, declined, today, pacman='pacman'
         dismissed_by = None
         if app.get('migration_id') in declined:
             dismissed_by = 'declined_migrations'
+        elif app.get('migration_id') in skipped_migrations:
+            dismissed_by = 'already_reported'
         elif routes and set(routes) <= dismissed_routes:
             dismissed_by = 'dismiss'
 
@@ -552,9 +554,12 @@ def human_report(report, brief=False):
         if app['installed_by_groundwork'] is False:
             lines.append('  Not installed by Groundwork on this machine, so nothing is offered.')
         elif offer and offer['dismissed']:
-            how = ('declined at setup; ./install.sh --migrate-to-omarchy-installers asks again'
-                   if offer['dismissed_by'] == 'declined_migrations'
-                   else f"dismissed; {script_command()} undismiss {app['id']} shows it again")
+            if offer['dismissed_by'] == 'declined_migrations':
+                how = 'declined at setup; ./install.sh --migrate-to-omarchy-installers asks again'
+            elif offer['dismissed_by'] == 'already_reported':
+                how = 'already reported earlier in this run'
+            else:
+                how = f"dismissed; {script_command()} undismiss {app['id']} shows it again"
             lines.append(f'  Offer {how}.')
         elif offer:
             if app['found_at']:
@@ -584,7 +589,8 @@ def build_report(args, online_db=None):
     packages = feed.lookup(wanted_packages(apps))
     installers = installers_on_path()
     today = args.today or datetime.date.today().isoformat()
-    results = evaluate(apps, packages, installers, state, declined_migrations(args.config), today, args.pacman)
+    results = evaluate(apps, packages, installers, state, declined_migrations(args.config), today, args.pacman,
+                       skipped_migrations=set(getattr(args, 'skip_migration', ())))
     return {'schema': 1, 'checked': today, 'online': online_db is not None,
             'sources': feed.sources, 'apps': results}
 
@@ -667,6 +673,7 @@ def parser():
     report.add_argument('--arch', default=None, help=argparse.SUPPRESS)
     report.add_argument('--feed-url', default=None, help=argparse.SUPPRESS)
     report.add_argument('--max-feed-bytes', type=int, default=MAX_FEED_BYTES, help=argparse.SUPPRESS)
+    report.add_argument('--skip-migration', action='append', default=[], help=argparse.SUPPRESS)
     for name in ('dismiss', 'undismiss'):
         command = commands.add_parser(name, parents=[common],
                                       help=f'{name} the offer for one app')

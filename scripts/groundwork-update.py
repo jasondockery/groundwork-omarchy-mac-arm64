@@ -119,6 +119,9 @@ REPORTS = (
 )
 # Set to anything but empty or 0 to skip all of them.
 SKIP_REPORTS_ENV = 'GROUNDWORK_SKIP_REPORTS'
+# Temporary file where apply-layer.sh records migration ids it printed during
+# update-all, so omarchy-feed-watch.py does not repeat the same notice.
+MIGRATION_NOTICES_ENV = 'GROUNDWORK_MIGRATION_NOTICES_FILE'
 # Disk cleanup (decision 0019) runs after the receipt, before those reports. Its own
 # steps have their own deadlines; this bounds every step and question together.
 DISK_TIDY_SECONDS = 3600
@@ -2491,7 +2494,21 @@ def run_disk_tidy(source):
         report_note(f'Disk cleanup finished with a problem ({error}). The update itself had already finished, and the next update-all tries again.')
 
 
-def run_reports(source):
+def read_migration_notices(path):
+    """Valid migration ids apply-layer.sh recorded in path, deduplicated and sorted."""
+    if not path:
+        return []
+    target = Path(path)
+    try:
+        if target.is_symlink() or not target.is_file():
+            return []
+        lines = target.read_text().splitlines()
+    except OSError:
+        return []
+    return sorted({line.strip() for line in lines if valid_migration_id(line.strip())})
+
+
+def run_reports(source, noticed_migrations=()):
     """update-all's closing reports. Prints only what they find; never fails the update."""
     if os.environ.get(SKIP_REPORTS_ENV, '') not in ('', '0'):
         return
@@ -2501,13 +2518,18 @@ def run_reports(source):
         print(flush=True)
         spoke = False
         for label, script, args, deadline in REPORTS:
-            text = run_report(label, [sys.executable, str(source / 'scripts' / script), *args], deadline)
+            extra = []
+            if script == 'omarchy-feed-watch.py' and noticed_migrations:
+                for migration_id in noticed_migrations:
+                    extra.extend(['--skip-migration', migration_id])
+            text = run_report(label, [sys.executable, str(source / 'scripts' / script), *args, *extra], deadline)
             # A report that failed has already said so.
             spoke = spoke or text != ''
             if text:
                 print(text, flush=True)
         if not spoke:
-            print('Reports: no Omarchy offers, PATH shadows, low disk space, missing host tools, temp storage problems, or storage defaults.', flush=True)
+            offers = 'no other Omarchy offers' if noticed_migrations else 'no Omarchy offers'
+            print(f'Reports: {offers}, PATH shadows, low disk space, missing host tools, temp storage problems, or storage defaults.', flush=True)
     except KeyboardInterrupt:
         report_note('Reports cancelled. The update itself had already finished.')
     except BrokenPipeError:
@@ -2592,7 +2614,8 @@ def report_incomplete(source, before, completed):
     print('Prior successful receipts were preserved. Repair the reported stage, then rerun the same command.', file=sys.stderr)
 
 
-def finish_update(scope, source, before, candidate, candidate_ref, completed, warnings, cleaned):
+def finish_update(scope, source, before, candidate, candidate_ref, completed, warnings, cleaned,
+                  noticed_migrations=()):
     """The stages after apply, then the receipt. `cleaned()` is called once the candidate ref is gone."""
     if scope == 'all':
         update_t3(completed, warnings, source)
@@ -2650,7 +2673,7 @@ def finish_update(scope, source, before, candidate, candidate_ref, completed, wa
     if scope == 'all':
         # After the receipt, in whichever updater finished the run. Neither raises.
         run_disk_tidy(source)
-        run_reports(source)
+        run_reports(source, noticed_migrations=noticed_migrations)
     return result
 
 
@@ -2678,13 +2701,17 @@ def resume_update(text):
         raise UpdateError('The hand-off names a different checkout than the saved setup. Rerun the same command.')
     scope, before, candidate, candidate_ref = (handoff[key] for key in ('scope', 'before', 'candidate', 'candidate_ref'))
     completed, warnings = handoff['completed'], handoff['warnings']
+    raw_noticed = handoff.get('noticed_migrations')
+    noticed_migrations = (sorted({item for item in raw_noticed if valid_migration_id(item)})
+                          if isinstance(raw_noticed, list) else [])
     candidate_cleaned = False
 
     def cleaned():
         nonlocal candidate_cleaned
         candidate_cleaned = True
     try:
-        result = finish_update(scope, source, before, candidate, candidate_ref, completed, warnings, cleaned)
+        result = finish_update(scope, source, before, candidate, candidate_ref, completed, warnings, cleaned,
+                               noticed_migrations=noticed_migrations)
     except BaseException:
         report_incomplete(source, before, completed)
         raise
@@ -2824,9 +2851,19 @@ def update(scope, check=False):
                 atomic_write(CONFIG, json.dumps(value, indent=2) + '\n')
             print('Applying Groundwork settings using saved setup choices…', flush=True)
             apply_args = ['bash', str(source / 'scripts/apply-layer.sh'), '--update']
+            apply_env = None
+            notices_path = None
             if scope == 'all':
                 apply_args.append('--update-plugins')
-            run(apply_args, deadline=900, capture=False, lock_fd=lock.fileno())
+                with tempfile.NamedTemporaryFile(prefix='groundwork-migration-notices.', delete=False) as handle:
+                    notices_path = handle.name
+                apply_env = {MIGRATION_NOTICES_ENV: notices_path}
+            try:
+                run(apply_args, deadline=900, capture=False, lock_fd=lock.fileno(), extra_env=apply_env)
+                noticed_migrations = read_migration_notices(notices_path)
+            finally:
+                if notices_path:
+                    Path(notices_path).unlink(missing_ok=True)
             pending = syncthing_pending()
             if pending:
                 warnings.append(pending)
@@ -2840,6 +2877,8 @@ def update(scope, check=False):
                 handoff = dict(schema=HANDOFF_SCHEMA, scope=scope, source=str(source), before=before,
                                candidate=candidate, candidate_ref=candidate_ref,
                                completed=completed, warnings=warnings)
+                if noticed_migrations:
+                    handoff['noticed_migrations'] = noticed_migrations
                 try:
                     hand_off(successor, lock, handoff)
                 except OSError as error:
@@ -2849,7 +2888,8 @@ def update(scope, check=False):
             def cleaned():
                 nonlocal candidate_cleaned
                 candidate_cleaned = True
-            return finish_update(scope, source, before, candidate, candidate_ref, completed, warnings, cleaned)
+            return finish_update(scope, source, before, candidate, candidate_ref, completed, warnings, cleaned,
+                                 noticed_migrations=noticed_migrations)
         except BaseException:
             report_incomplete(source, before, completed)
             raise

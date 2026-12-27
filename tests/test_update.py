@@ -1062,6 +1062,47 @@ python3 "{self.source}/scripts/groundwork-update.py" register "{self.source}" 1 
         updater.update('all', check=True)
         self.assertEqual(self.report_calls, [])
 
+    def test_update_all_deduplicates_migration_notices_printed_by_apply(self):
+        recorded_paths = []
+        original_run = self.run_command
+
+        def run_with_notice(args, **kwargs):
+            if args[0] == 'bash' and str(args[1]).endswith('apply-layer.sh'):
+                notices_file = (kwargs.get('extra_env') or {}).get(updater.MIGRATION_NOTICES_ENV)
+                self.assertTrue(notices_file)
+                recorded_paths.append(Path(notices_file))
+                Path(notices_file).write_text('bitwarden-flatpak\ninvalid id\nbitwarden-flatpak\n')
+            return original_run(args, **kwargs)
+
+        with patch.object(updater, 'run', side_effect=run_with_notice), \
+                patch('sys.stdout', new_callable=io.StringIO) as output:
+            self.assertEqual(updater.update('all'), 'completed')
+        self.assertEqual(len(recorded_paths), 1)
+        self.assertFalse(recorded_paths[0].exists(), 'temporary migration notices file must be removed')
+        python = sys.executable
+        self.assertEqual([(label, argv) for label, argv, _ in self.report_calls], [
+            ('Omarchy feed watch', [python, str(self.source / 'scripts/omarchy-feed-watch.py'), 'report', '--brief',
+                                    '--skip-migration', 'bitwarden-flatpak']),
+            ('PATH shadow check', [python, str(self.source / 'scripts/groundwork-path-shadow.py'), '--brief']),
+            ('Disk report', [python, str(self.source / 'scripts/groundwork-disk-report.py'), '--brief']),
+            ('Host tools check', [python, str(self.source / 'scripts/groundwork-doctor.py'), '--brief']),
+        ])
+        self.assertIn('Reports: no other Omarchy offers, PATH shadows, low disk space, missing host tools, temp storage problems, or storage defaults.', output.getvalue())
+
+    def test_resume_update_preserves_noticed_migrations_for_feed_watch(self):
+        ref = 'refs/groundwork/update/noticed-handoff'
+        head = self.git('rev-parse', 'HEAD')
+        self.git('update-ref', ref, head)
+        handoff = dict(schema=updater.HANDOFF_SCHEMA, scope='all', source=str(self.source),
+                       before=head, candidate=head, candidate_ref=ref,
+                       completed=['Groundwork configuration applied'], warnings=[],
+                       noticed_migrations=['bitwarden-flatpak'])
+        with patch.object(updater, 'verify_lock'), patch('sys.stdout', new_callable=io.StringIO):
+            self.assertEqual(updater.resume_update(json.dumps(handoff)), 0)
+        feed_calls = [argv for label, argv, _ in self.report_calls if label == 'Omarchy feed watch']
+        self.assertEqual(feed_calls, [[sys.executable, str(self.source / 'scripts/omarchy-feed-watch.py'),
+                                       'report', '--brief', '--skip-migration', 'bitwarden-flatpak']])
+
     def test_quiet_reports_print_one_line_and_findings_print_only_themselves(self):
         with patch('sys.stdout', new_callable=io.StringIO) as output:
             updater.update('all')
