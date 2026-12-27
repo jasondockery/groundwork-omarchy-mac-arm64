@@ -39,10 +39,12 @@ Subcommands:
 Exit status: 0 ok/skipped cleanly, 1 failed, 2 usage.
 """
 import argparse
+from contextlib import contextmanager
 import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -137,6 +139,85 @@ def clean_git_env(environ):
     return env
 
 
+@contextmanager
+def _trap_termination_signals():
+    """Turn SIGTERM/SIGHUP into KeyboardInterrupt while isolating a child PGID."""
+    def cancelled(signum, _frame):
+        raise KeyboardInterrupt(signum)
+    previous = {}
+    try:
+        for signum in (signal.SIGTERM, signal.SIGHUP):
+            if signal.getsignal(signum) is signal.SIG_DFL:
+                previous[signum] = signal.signal(signum, cancelled)
+    except ValueError:
+        pass
+    try:
+        yield
+    finally:
+        for signum, handler in previous.items():
+            try:
+                signal.signal(signum, handler)
+            except ValueError:
+                pass
+
+
+def _kill_process_group(pid):
+    """Freeze then force-kill a subprocess's entire process group."""
+    for sig in (signal.SIGSTOP, signal.SIGKILL):
+        try:
+            os.killpg(pid, sig)
+        except (ProcessLookupError, PermissionError, OSError):
+            pass
+
+
+def _run_bounded(argv, env, timeout, errors='replace'):
+    """Run argv in its own process group and reap the whole group on timeout/interrupt."""
+    with _trap_termination_signals():
+        process = subprocess.Popen(
+            argv,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            errors=errors,
+            start_new_session=True,
+        )
+        try:
+            stdout, stderr = process.communicate(timeout=timeout)
+        except BaseException as error:
+            out, err = None, None
+            # Brief SIGTERM grace so setup-github-https.sh's EXIT trap can clean up its lock.
+            try:
+                os.killpg(process.pid, signal.SIGTERM)
+            except (ProcessLookupError, PermissionError, OSError):
+                pass
+            try:
+                out, err = process.communicate(timeout=1)
+            except subprocess.TimeoutExpired as partial:
+                out = partial.stdout.decode('utf-8', errors='replace') if isinstance(partial.stdout, bytes) else (partial.stdout or '')
+                err = partial.stderr.decode('utf-8', errors='replace') if isinstance(partial.stderr, bytes) else (partial.stderr or '')
+            except Exception:
+                pass
+            _kill_process_group(process.pid)
+            try:
+                process.kill()
+            except OSError:
+                pass
+            try:
+                out2, err2 = process.communicate(timeout=1)
+                out = (out or '') + (out2 or '')
+                err = (err or '') + (err2 or '')
+            except Exception:
+                pass
+            if isinstance(error, subprocess.TimeoutExpired):
+                raise subprocess.TimeoutExpired(argv, timeout, output=out, stderr=err) from None
+            if isinstance(error, KeyboardInterrupt):
+                error.captured_output = (out or '', err or '')
+            raise
+        return subprocess.CompletedProcess(argv, process.returncode, stdout, stderr)
+
+
 def is_managed_gitconfig(path, environ):
     """True when path is a symlink or managed by chezmoi (matches setup-github-https.sh)."""
     if path.is_symlink():
@@ -145,14 +226,7 @@ def is_managed_gitconfig(path, environ):
     if not chezmoi:
         return False
     try:
-        result = subprocess.run(
-            [chezmoi, 'source-path', str(path)],
-            env=environ,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            timeout=GH_PROBE_SECONDS,
-        )
+        result = _run_bounded([chezmoi, 'source-path', str(path)], env=environ, timeout=GH_PROBE_SECONDS)
         return result.returncode == 0
     except (OSError, subprocess.TimeoutExpired):
         return False
@@ -181,13 +255,9 @@ def global_include_values(environ):
     gpath = global_gitconfig_path(environ)
     if not gpath.is_file():
         return []
-    result = subprocess.run(
+    result = _run_bounded(
         ['git', 'config', '--file', str(gpath), '--get-all', 'include.path'],
         env=clean_git_env(environ),
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
-        errors='replace',
         timeout=GH_PROBE_SECONDS,
     )
     if result.returncode == 0:
@@ -226,13 +296,9 @@ def unset_global_include(owned, environ):
         return True
     git_env = clean_git_env(environ)
     for value in matching:
-        result = subprocess.run(
+        result = _run_bounded(
             ['git', 'config', '--file', str(gpath), '--fixed-value', '--unset-all', 'include.path', value],
             env=git_env,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            errors='replace',
             timeout=GH_PROBE_SECONDS,
         )
         if result.returncode not in (0, 5):
@@ -298,13 +364,9 @@ def read_existing_mappings(owned, environ, quiet=False):
                 file=sys.stderr,
             )
         return [], False
-    result = subprocess.run(
+    result = _run_bounded(
         ['git', 'config', '--file', str(owned), '--get-regexp', r'^ghaccount\.'],
         env=clean_git_env(environ),
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
-        errors='replace',
         timeout=GH_PROBE_SECONDS,
     )
     if result.returncode == 1 and not result.stderr.strip():
@@ -354,18 +416,17 @@ def merge_default_with_existing(existing):
     return tuple(merged)
 
 
-def find_gh(core_dir, environ):
+def find_gh(core_dir, environ, wrapper_dir=None):
     """Resolve gh using core's own lookup order (owner-credential-helper.sh gh-path)."""
     helper = Path(core_dir) / 'owner-credential-helper.sh'
     if helper.is_file():
+        cmd = ['bash', str(helper), 'gh-path']
+        if wrapper_dir is not None:
+            cmd.extend(['--after-dir', str(wrapper_dir)])
         try:
-            result = subprocess.run(
-                ['bash', str(helper), 'gh-path'],
+            result = _run_bounded(
+                cmd,
                 env=environ,
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
-                errors='replace',
                 timeout=GH_PROBE_SECONDS,
             )
             if result.returncode == 0:
@@ -393,13 +454,9 @@ def account_has_gh_token(gh_path, account, environ):
     probe_env = dict(environ)
     probe_env['GH_PROMPT_DISABLED'] = '1'
     try:
-        result = subprocess.run(
+        result = _run_bounded(
             [gh_path, 'auth', 'token', '-h', 'github.com', '-u', account],
             env=probe_env,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            errors='replace',
             timeout=GH_PROBE_SECONDS,
         )
     except (OSError, subprocess.TimeoutExpired):
@@ -487,7 +544,7 @@ def apply(environ, owner_map=None, core_dir=None, wrapper_dir=None):
             return 1
         resolved_map = merge_default_with_existing(existing)
 
-    gh_path = find_gh(core_path, environ)
+    gh_path = find_gh(core_path, environ, wrapper_dir=wrapper_path_dir)
     if not gh_path:
         print(
             'GitHub HTTPS credentials: gh is not installed; skipping owner-routed credential setup.',
@@ -584,15 +641,7 @@ def apply(environ, owner_map=None, core_dir=None, wrapper_dir=None):
             unset_global_include(owned, environ)
 
     try:
-        result = subprocess.run(
-            cmd,
-            env=environ,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            errors='replace',
-            timeout=SETUP_TIMEOUT_SECONDS,
-        )
+        result = _run_bounded(cmd, env=environ, timeout=SETUP_TIMEOUT_SECONDS)
     except OSError as error:
         print(f'GitHub HTTPS credentials: setup-github-https.sh could not run ({error}).', file=sys.stderr)
         return 1
@@ -602,6 +651,10 @@ def apply(environ, owner_map=None, core_dir=None, wrapper_dir=None):
         rollback(out_text, err_text)
         print(f'GitHub HTTPS credentials: setup-github-https.sh could not run ({error}).', file=sys.stderr)
         return 1
+    except KeyboardInterrupt as error:
+        out_text, err_text = getattr(error, 'captured_output', ('', ''))
+        rollback(out_text, err_text)
+        raise
 
     if result.returncode != 0:
         rollback(result.stdout or '', result.stderr or '')
@@ -683,7 +736,7 @@ def report(environ, core_dir=None, wrapper_dir=None):
     core_path = Path(core_dir) if core_dir is not None else default_core_dir()
     wrapper_path_dir = Path(wrapper_dir) if wrapper_dir is not None else default_wrapper_dir(environ)
     owned = owned_file(environ)
-    gh_path = find_gh(core_path, environ)
+    gh_path = find_gh(core_path, environ, wrapper_dir=wrapper_path_dir)
 
     if not (owned.exists() or owned.is_symlink()):
         if not gh_path:
@@ -724,15 +777,7 @@ def report(environ, core_dir=None, wrapper_dir=None):
         cmd.extend(['--root', str(root)])
 
     try:
-        result = subprocess.run(
-            cmd,
-            env=environ,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            errors='replace',
-            timeout=DOCTOR_TIMEOUT_SECONDS,
-        )
+        result = _run_bounded(cmd, env=environ, timeout=DOCTOR_TIMEOUT_SECONDS)
     except (OSError, subprocess.TimeoutExpired) as error:
         return ([f'check-github-https.sh could not run: {error}'], '')
 
@@ -797,4 +842,14 @@ def main(argv=None, environ=None):
 
 
 if __name__ == '__main__':
-    sys.exit(main())
+    def _cancelled(signum, _frame):
+        raise KeyboardInterrupt(signum)
+    for _name in ('SIGINT', 'SIGTERM', 'SIGHUP'):
+        signal.signal(getattr(signal, _name), _cancelled)
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt as error:
+        signum = error.args[0] if error.args and isinstance(error.args[0], int) else signal.SIGINT
+        signal.signal(signum, signal.SIG_DFL)
+        os.kill(os.getpid(), signum)
+        sys.exit(128 + signum)

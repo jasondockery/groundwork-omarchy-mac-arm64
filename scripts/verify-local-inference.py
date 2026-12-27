@@ -10,12 +10,14 @@ See docs/local-inference.md.
 """
 
 import argparse
+from contextlib import contextmanager
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -152,13 +154,72 @@ def assess_logs(vulkaninfo, server_log):
     }
 
 
+@contextmanager
+def _trap_termination_signals():
+    """Turn SIGTERM/SIGHUP into KeyboardInterrupt while isolating a child PGID."""
+    def cancelled(signum, _frame):
+        raise KeyboardInterrupt(signum)
+    previous = {}
+    try:
+        for signum in (signal.SIGTERM, signal.SIGHUP):
+            if signal.getsignal(signum) is signal.SIG_DFL:
+                previous[signum] = signal.signal(signum, cancelled)
+    except ValueError:
+        pass
+    try:
+        yield
+    finally:
+        for signum, handler in previous.items():
+            try:
+                signal.signal(signum, handler)
+            except ValueError:
+                pass
+
+
+def _kill_process_group(pid):
+    """Freeze then force-kill a subprocess's entire process group."""
+    for sig in (signal.SIGSTOP, signal.SIGKILL):
+        try:
+            os.killpg(pid, sig)
+        except (ProcessLookupError, PermissionError, OSError):
+            pass
+
+
+def _run_bounded(argv, timeout, env=None):
+    """Run argv in its own process group and reap the whole group on timeout/interrupt."""
+    with _trap_termination_signals():
+        process = subprocess.Popen(
+            argv,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            start_new_session=True,
+        )
+        try:
+            stdout, stderr = process.communicate(timeout=timeout)
+        except BaseException as error:
+            _kill_process_group(process.pid)
+            try:
+                process.kill()
+            except OSError:
+                pass
+            try:
+                out, err = process.communicate(timeout=1)
+            except Exception:
+                out, err = None, None
+            if isinstance(error, subprocess.TimeoutExpired):
+                raise subprocess.TimeoutExpired(argv, timeout, output=out, stderr=err) from None
+            raise
+        return subprocess.CompletedProcess(argv, process.returncode, stdout, stderr)
+
+
 def checkout_revision():
     script_dir = Path(__file__).resolve().parent
     try:
-        return subprocess.check_output(
-            ['git', '-C', str(script_dir), 'rev-parse', 'HEAD'],
-            text=True, stderr=subprocess.DEVNULL, timeout=5,
-        ).strip()
+        result = _run_bounded(['git', '-C', str(script_dir), 'rev-parse', 'HEAD'], timeout=5)
+        return result.stdout.strip() if result.returncode == 0 else 'unknown'
     except (OSError, subprocess.SubprocessError):
         return 'unknown'
 
@@ -337,7 +398,7 @@ def preflight():
     problems.extend(alignment_problems())
     vulkan_text = ''
     if shutil.which('vulkaninfo'):
-        result = subprocess.run(['vulkaninfo', '--summary'], capture_output=True, text=True, timeout=60)
+        result = _run_bounded(['vulkaninfo', '--summary'], timeout=60)
         vulkan_text = result.stdout + '\n' + result.stderr
         print('--- vulkaninfo --summary ---')
         print(vulkan_text.rstrip())
@@ -422,7 +483,7 @@ def run_inference():
         raise CheckError(' '.join(problems))
     if not shutil.which('vulkaninfo'):
         raise CheckError('vulkaninfo is missing.')
-    vulkan = subprocess.run(['vulkaninfo', '--summary'], capture_output=True, text=True, timeout=60)
+    vulkan = _run_bounded(['vulkaninfo', '--summary'], timeout=60)
     vulkan_text = vulkan.stdout + '\n' + vulkan.stderr
     honeykrisp_devices(vulkan_text)
     available = mem_available()
@@ -443,7 +504,7 @@ def run_inference():
     log_path.parent.mkdir(parents=True, exist_ok=True)
     print('Starting a foreground ollama serve on 127.0.0.1:11434. The system service is not used.')
     print('OLLAMA_IGPU_ENABLE=1 OLLAMA_VULKAN=1 OLLAMA_LLM_LIBRARY=vulkan OLLAMA_NO_CLOUD=1')
-    with log_path.open('w') as log_handle:
+    with _trap_termination_signals(), log_path.open('w') as log_handle:
         process = subprocess.Popen(
             ['ollama', 'serve'],
             env=env,
@@ -453,9 +514,9 @@ def run_inference():
         )
         try:
             wait_for_server(process, time.monotonic() + 45)
-            create = subprocess.run(
+            create = _run_bounded(
                 ['ollama', 'create', MODEL_NAME, '-f', str(modelfile)],
-                env=env, capture_output=True, text=True, timeout=180,
+                timeout=180, env=env,
             )
             if create.returncode != 0:
                 raise CheckError(f'ollama create failed: {create.stderr or create.stdout}')
@@ -465,7 +526,7 @@ def run_inference():
             log_handle.flush()
             server_log = log_path.read_text(errors='replace')
             proof = assess_logs(vulkan_text, server_log)
-            version = subprocess.run(['ollama', '--version'], env=env, capture_output=True, text=True, timeout=20)
+            version = _run_bounded(['ollama', '--version'], timeout=20, env=env)
             rss = ''
             status = Path(f'/proc/{process.pid}/status')
             if status.is_file():
@@ -527,16 +588,17 @@ def run_inference():
         finally:
             if process.poll() is None:
                 try:
-                    os.killpg(process.pid, 15)
+                    os.killpg(process.pid, signal.SIGTERM)
                 except OSError:
                     process.terminate()
                 try:
                     process.wait(timeout=10)
                 except subprocess.TimeoutExpired:
+                    _kill_process_group(process.pid)
                     try:
-                        os.killpg(process.pid, 9)
-                    except OSError:
                         process.kill()
+                    except OSError:
+                        pass
                     process.wait(timeout=5)
 
 
@@ -575,4 +637,14 @@ def main(argv):
 
 
 if __name__ == '__main__':
-    sys.exit(main(sys.argv[1:]))
+    def _cancelled(signum, _frame):
+        raise KeyboardInterrupt(signum)
+    for _name in ('SIGINT', 'SIGTERM', 'SIGHUP'):
+        signal.signal(getattr(signal, _name), _cancelled)
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except KeyboardInterrupt as error:
+        signum = error.args[0] if error.args and isinstance(error.args[0], int) else signal.SIGINT
+        signal.signal(signum, signal.SIG_DFL)
+        os.kill(os.getpid(), signum)
+        sys.exit(128 + signum)

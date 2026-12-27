@@ -1303,3 +1303,59 @@ class ScreenShareTests(unittest.TestCase):
                 with self.assertRaises(OSError) as caught:
                     screen_share.bind_listener(listener, '127.0.0.1', port=port, device=b'lo', wait=0.2, pause=0.05)
         self.assertEqual(caught.exception.errno, errno.EADDRINUSE)
+
+    def test_configure_quiet_unchanged_suppresses_static_reminders_when_no_changes(self):
+        with patch.object(screen_share.subprocess, 'run',
+                          return_value=subprocess.CompletedProcess([], 0)):
+            with redirect_stdout(io.StringIO()) as first_out:
+                screen_share.configure(quiet_unchanged=True)
+            # First run created config/unit/helper (changed=True), so reminders print.
+            self.assertIn('Show its password in a local terminal:', first_out.getvalue())
+            # Mark config as served and clear pending restart so second run is unchanged.
+            screen_share.finish_restart_record(screen_share.config_path())
+            with patch.object(screen_share, 'service_active_state', return_value='active'):
+                with redirect_stdout(io.StringIO()) as second_out:
+                    screen_share.configure(quiet_unchanged=True)
+            self.assertEqual(second_out.getvalue(), '')
+            # Without quiet_unchanged (initial setup / standalone), reminders still print.
+            with patch.object(screen_share, 'service_active_state', return_value='active'):
+                with redirect_stdout(io.StringIO()) as default_out:
+                    screen_share.configure()
+            self.assertIn('Show its password in a local terminal:', default_out.getvalue())
+
+    def test_stop_child_kills_process_group_including_grandchild_on_timeout(self):
+        pid_file = self.home / 'grandchild.pid'
+        child = subprocess.Popen(
+            [sys.executable, '-c',
+             'import signal, subprocess, sys, time\n'
+             'signal.signal(signal.SIGTERM, signal.SIG_IGN)\n'
+             'grand = subprocess.Popen([sys.executable, "-c", '
+             '"import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(30)"])\n'
+             f'open({str(pid_file)!r}, "w").write(str(grand.pid))\n'
+             'sys.stdout.write("ready\\n"); sys.stdout.flush()\n'
+             'time.sleep(30)\n'],
+            stdout=subprocess.PIPE,
+            start_new_session=True,
+        )
+        self.addCleanup(child.stdout.close)
+        self.assertEqual(child.stdout.readline(), b'ready\n')
+        grand_pid = int(pid_file.read_text().strip())
+
+        def cleanup_grand():
+            try:
+                os.kill(grand_pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+        self.addCleanup(cleanup_grand)
+        screen_share.stop_child(child, wait=0.2)
+        self.assertEqual(child.poll(), -signal.SIGKILL)
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            try:
+                os.kill(grand_pid, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.05)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(grand_pid, 0)

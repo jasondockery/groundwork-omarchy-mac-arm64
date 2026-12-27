@@ -513,7 +513,12 @@ def stop_child(process, group):
     """Stop a timed-out child. A root child cannot be killed or waited out from here."""
     try:
         if group:
-            os.killpg(process.pid, signal.SIGKILL)
+            # Freeze the entire group before SIGKILL so no member can fork out of the kill wave.
+            for sig in (signal.SIGSTOP, signal.SIGKILL):
+                try:
+                    os.killpg(process.pid, sig)
+                except ProcessLookupError:
+                    return
         else:
             process.kill()
     except ProcessLookupError:

@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Apply the shared Omarchy shell-plugin list. This file names no plugin ids."""
+from contextlib import contextmanager
 import http.client
 import json
 import os
 from pathlib import Path
 import re
 import shlex
+import signal
 import socket
 import ssl
 import subprocess
@@ -685,10 +687,131 @@ def save_json(path, value):
     atomic_write(path, text)
 
 
+STOP_SIGNALS = {signal.SIGINT, signal.SIGTERM, signal.SIGHUP}
+
+
+@contextmanager
+def _trap_termination_signals():
+    """Turn SIGTERM/SIGHUP into KeyboardInterrupt while isolating a child PGID."""
+    def cancelled(signum, _frame):
+        raise KeyboardInterrupt(signum)
+    previous = {}
+    try:
+        for signum in (signal.SIGTERM, signal.SIGHUP):
+            if signal.getsignal(signum) is signal.SIG_DFL:
+                previous[signum] = signal.signal(signum, cancelled)
+    except ValueError:
+        pass
+    try:
+        yield
+    finally:
+        for signum, handler in previous.items():
+            try:
+                signal.signal(signum, handler)
+            except ValueError:
+                pass
+
+
+def _kill_process_group(pid):
+    """Freeze then force-kill a subprocess's entire process group."""
+    for sig in (signal.SIGSTOP, signal.SIGKILL):
+        try:
+            os.killpg(pid, sig)
+        except (ProcessLookupError, PermissionError, OSError):
+            pass
+
+
+def _foreground(fd, group):
+    previous = signal.signal(signal.SIGTTOU, signal.SIG_IGN)
+    try:
+        os.tcsetpgrp(fd, group)
+    except OSError:
+        pass
+    finally:
+        signal.signal(signal.SIGTTOU, previous)
+
+
+def _run_bounded(argv, timeout, capture=True, env=None, keep_session=False):
+    """Run argv in its own process group and reap the whole group on timeout/interrupt."""
+    terminal = None
+    original_group = None
+    if keep_session and not capture:
+        try:
+            terminal = os.open('/dev/tty', os.O_RDWR | os.O_CLOEXEC)
+        except OSError:
+            terminal = None
+        if terminal is not None:
+            try:
+                original_group = os.tcgetpgrp(terminal)
+            except OSError:
+                os.close(terminal)
+                terminal = None
+                original_group = None
+            else:
+                if original_group != os.getpgrp():
+                    os.close(terminal)
+                    raise OSError('Run in the foreground of your terminal so interactive plugin setup can use it.')
+    group_opts = {'process_group': 0} if keep_session else {'start_new_session': True}
+    process = None
+    with _trap_termination_signals():
+        try:
+            process = subprocess.Popen(
+                argv,
+                stdout=subprocess.PIPE if capture else None,
+                stderr=subprocess.PIPE if capture else None,
+                text=True,
+                env=env,
+                **group_opts,
+            )
+            if terminal is not None:
+                _foreground(terminal, process.pid)
+                try:
+                    os.killpg(process.pid, signal.SIGCONT)
+                except OSError:
+                    pass
+            try:
+                stdout, stderr = process.communicate(timeout=timeout)
+            except BaseException as error:
+                held = signal.pthread_sigmask(signal.SIG_BLOCK, STOP_SIGNALS)
+                try:
+                    _kill_process_group(process.pid)
+                    try:
+                        process.kill()
+                    except OSError:
+                        pass
+                    try:
+                        out, err = process.communicate(timeout=1)
+                    except Exception:
+                        out, err = None, None
+                finally:
+                    signal.pthread_sigmask(signal.SIG_SETMASK, held)
+                if isinstance(error, subprocess.TimeoutExpired):
+                    raise subprocess.TimeoutExpired(argv, timeout, output=out, stderr=err) from None
+                raise
+            if not capture and process.returncode in (
+                -signal.SIGINT, -signal.SIGTERM, -signal.SIGHUP, 130, 143, 129
+            ):
+                raise KeyboardInterrupt(
+                    abs(process.returncode) if process.returncode < 0 else process.returncode - 128
+                )
+            return subprocess.CompletedProcess(argv, process.returncode, stdout, stderr)
+        finally:
+            if terminal is not None:
+                held = signal.pthread_sigmask(signal.SIG_BLOCK, STOP_SIGNALS)
+                try:
+                    if original_group is not None:
+                        _foreground(terminal, original_group)
+                    os.close(terminal)
+                finally:
+                    signal.pthread_sigmask(signal.SIG_SETMASK, held)
+
+
 def machine_arch():
     try:
-        result = subprocess.run(['uname', '-m'], capture_output=True, text=True, timeout=5, check=True)
-    except (OSError, subprocess.TimeoutExpired, subprocess.CalledProcessError):
+        result = _run_bounded(['uname', '-m'], timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if result.returncode != 0:
         return None
     arch = result.stdout.strip()
     if not ARCH_RE.fullmatch(arch):
@@ -698,7 +821,7 @@ def machine_arch():
 
 def shell_is_running():
     try:
-        result = subprocess.run(['omarchy-shell', 'shell', 'ping'], capture_output=True, text=True, timeout=5)
+        result = _run_bounded(['omarchy-shell', 'shell', 'ping'], timeout=5)
     except (OSError, subprocess.TimeoutExpired):
         return False
     return result.returncode == 0 and result.stdout.strip() == 'ok'
@@ -727,8 +850,8 @@ def git_head(directory):
     env.pop('GIT_DIR', None)
     env.pop('GIT_WORK_TREE', None)
     try:
-        result = subprocess.run(['git', '-C', str(directory), 'rev-parse', 'HEAD'],
-                                capture_output=True, text=True, timeout=10, env=env)
+        result = _run_bounded(['git', '-C', str(directory), 'rev-parse', 'HEAD'],
+                              timeout=10, env=env)
     except (OSError, subprocess.TimeoutExpired):
         return None
     head = result.stdout.strip()
@@ -739,7 +862,7 @@ def git_head(directory):
 
 def run_omarchy(args, timeout):
     try:
-        return subprocess.run(['omarchy', *args], capture_output=True, text=True, timeout=timeout)
+        return _run_bounded(['omarchy', *args], timeout=timeout)
     except (OSError, subprocess.TimeoutExpired) as error:
         return error
 
@@ -788,7 +911,7 @@ def wait_until_listed(plugin_id):
         return known is None or plugin_id in known
     deadline = time.monotonic() + known_wait()
     try:
-        subprocess.run(['omarchy-shell', 'shell', 'rescanPlugins'], capture_output=True, text=True, timeout=15)
+        _run_bounded(['omarchy-shell', 'shell', 'rescanPlugins'], timeout=15)
     except (OSError, subprocess.TimeoutExpired):
         pass
     while True:
@@ -947,7 +1070,7 @@ def perform_setup(entry, directory, recorded, sudo_state):
     # Prime sudo above, then run as the current user. The script's own sudo
     # calls reuse the warm timestamp instead of owning the checkout as root.
     try:
-        result = subprocess.run([str(executable)], timeout=300)
+        result = _run_bounded([str(executable)], timeout=300, capture=False, keep_session=True)
     except (OSError, subprocess.TimeoutExpired) as error:
         say(f"Omarchy plugin {entry['id']} setup failed: {flat(error)}.")
         store_setup(recorded, setup, directory, pending=True)
@@ -1761,16 +1884,24 @@ def main(argv):
         apply_plugins(updating)
     except Exception as error:
         warn(f'Omarchy plugins could not be applied: {flat(error)}.')
-    finally:
-        try:
-            warn_trackpad()
-        except Exception as error:
-            warn(f'Omarchy trackpad check failed: {flat(error)}.')
+    try:
+        warn_trackpad()
+    except Exception as error:
+        warn(f'Omarchy trackpad check failed: {flat(error)}.')
     return 0
 
 
 if __name__ == '__main__':
+    def _cancelled(signum, _frame):
+        raise KeyboardInterrupt(signum)
+    for _name in ('SIGINT', 'SIGTERM', 'SIGHUP'):
+        signal.signal(getattr(signal, _name), _cancelled)
     try:
         sys.exit(main(sys.argv[1:]))
     except BrokenPipeError:
         sys.exit(0)
+    except KeyboardInterrupt as error:
+        signum = error.args[0] if error.args and isinstance(error.args[0], int) else signal.SIGINT
+        signal.signal(signum, signal.SIG_DFL)
+        os.kill(os.getpid(), signum)
+        sys.exit(128 + signum)

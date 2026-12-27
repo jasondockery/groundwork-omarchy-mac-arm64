@@ -45,6 +45,10 @@ def xdg_base(name, default):
 CONFIG = xdg_base('XDG_CONFIG_HOME', Path.home() / '.config') / 'groundwork/omarchy.json'
 STATE = xdg_base('XDG_STATE_HOME', Path.home() / '.local/state') / 'groundwork'
 KEYD_CONFIG = Path('/etc/keyd/default.conf')
+JOURNALD_CONFIG = Path('/etc/systemd/journald.conf.d/50-groundwork-size.conf')
+PRE_OMARCHY_PROBE_SECONDS = 10
+PRE_OMARCHY_STEP_SECONDS = 60
+PACCACHE_DRY_RUN_RE = re.compile(r'finished dry run: ([0-9]+ candidates) \(disk space saved: ([^)]+)\)')
 T3_REPO = 'pingdotgg/t3code'
 T3_RELEASES = f'https://api.github.com/repos/{T3_REPO}/releases?per_page=100'
 T3_DOWNLOADS = f'https://github.com/{T3_REPO}/releases/download'
@@ -557,6 +561,8 @@ def stop_group(process, grace):
         process.wait(timeout=3)
     except subprocess.TimeoutExpired:
         pass
+    # Freeze the entire group before SIGKILL so no member can fork out of the kill wave.
+    signal_group(process, signal.SIGSTOP)
     signal_group(process, signal.SIGKILL)
     if process.poll() is None:
         reap(process)
@@ -584,11 +590,11 @@ def disable_core_dumps():
 
 
 def run(args, cwd=None, deadline=20, capture=True, lock_fd=None, extra_env=None, stdin=None, env=None,
-        limit_core=False):
+        limit_core=False, keep_session=False, merge_stderr=False):
     terminal = None
     original_group = None
     process = None
-    group_options = dict(start_new_session=True)
+    group_options = dict(process_group=0) if keep_session else dict(start_new_session=True)
     if not capture and os.isatty(0) and os.isatty(2):
         terminal = os.open('/dev/tty', os.O_RDWR | os.O_CLOEXEC)
         original_group = os.tcgetpgrp(terminal)
@@ -609,10 +615,11 @@ def run(args, cwd=None, deadline=20, capture=True, lock_fd=None, extra_env=None,
         environment.update(extra_env or {})
         if lock_fd is not None:
             environment['GROUNDWORK_OMARCHY_LOCK_FD'] = str(lock_fd)
+        stderr_target = (subprocess.STDOUT if merge_stderr else subprocess.PIPE) if capture else None
         process = subprocess.Popen(args, cwd=cwd, text=True, stdin=stdin, **group_options,
                                    pass_fds=() if lock_fd is None else (lock_fd,),
                                    stdout=subprocess.PIPE if capture else None,
-                                   stderr=subprocess.PIPE if capture else None,
+                                   stderr=stderr_target,
                                    env=environment,
                                    preexec_fn=disable_core_dumps if limit_core else None)
         if terminal is not None:
@@ -1178,20 +1185,22 @@ def brave_launch_result(binary):
             except OSError:
                 pass
         if process is not None and process.poll() is None:
-            try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+            for sig in (signal.SIGSTOP, signal.SIGKILL):
+                try:
+                    os.killpg(process.pid, sig)
+                except ProcessLookupError:
+                    pass
             try:
                 process.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 process.kill()
         if process is not None:
             # Helpers Brave started in the same session (zygote, GPU, crashpad).
-            try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except (ProcessLookupError, PermissionError):
-                pass
+            for sig in (signal.SIGSTOP, signal.SIGKILL):
+                try:
+                    os.killpg(process.pid, sig)
+                except (ProcessLookupError, PermissionError):
+                    pass
         shutil.rmtree(parent, ignore_errors=True)
 
 
@@ -2460,11 +2469,23 @@ def run_report(label, argv, deadline):
         return None
     finally:
         if process.returncode is None:
+            # Give the report script a brief SIGTERM grace so its own handler
+            # can tear down any isolated child process groups before SIGKILL.
             try:
-                os.killpg(process.pid, signal.SIGKILL)
+                os.killpg(process.pid, signal.SIGTERM)
             except (ProcessLookupError, PermissionError):
                 pass
-            process.communicate()
+            try:
+                process.communicate(timeout=2)
+            except subprocess.TimeoutExpired:
+                pass
+            for sig in (signal.SIGSTOP, signal.SIGKILL):
+                try:
+                    os.killpg(process.pid, sig)
+                except (ProcessLookupError, PermissionError):
+                    pass
+            if process.returncode is None:
+                process.communicate()
     if process.returncode:
         detail = (stderr or '').strip().splitlines()
         sys.stdout.flush()
@@ -2792,6 +2813,174 @@ def ffmpeg_shadow_hint():
             "then rerun the same update-all command.")
 
 
+def sudo_active():
+    """True when non-interactive sudo is already granted on this terminal. Never prompts."""
+    if os.geteuid() == 0:
+        return True
+    if not shutil.which('sudo'):
+        return False
+    try:
+        run(['sudo', '-n', 'true'], deadline=PRE_OMARCHY_PROBE_SECONDS, capture=True,
+            stdin=subprocess.DEVNULL, keep_session=True)
+        return True
+    except (UpdateError, OSError):
+        return False
+
+
+def prime_sudo():
+    """Prime sudo once on the foreground terminal. Raises UpdateError if declined."""
+    try:
+        run(['sudo', '-v'], deadline=300, capture=False)
+    except (UpdateError, OSError) as error:
+        raise UpdateError('Administrator permission was not granted, so nothing was changed.') from error
+
+
+def read_candidate_blob(source, candidate, relpath):
+    """Exact raw bytes of a regular file blob at candidate:relpath, or None."""
+    env = dict(os.environ, GIT_TERMINAL_PROMPT='0', GIT_PAGER='cat')
+    try:
+        listing = run(['git', '-C', str(source), 'ls-tree', candidate, '--', relpath],
+                      deadline=PRE_OMARCHY_PROBE_SECONDS, capture=True, stdin=subprocess.DEVNULL)
+    except (UpdateError, OSError):
+        return None
+    lines = listing.splitlines()
+    if len(lines) != 1:
+        return None
+    header = lines[0].split('\t', 1)[0].split()
+    if len(header) < 2 or header[0] not in ('100644', '100755') or header[1] != 'blob':
+        return None
+    process = None
+    try:
+        process = subprocess.Popen(
+            ['git', '-C', str(source), 'cat-file', 'blob', f'{candidate}:{relpath}'],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            env=env, start_new_session=True,
+        )
+        stdout, _ = process.communicate(timeout=PRE_OMARCHY_PROBE_SECONDS)
+    except BaseException as error:
+        if process is not None and process.returncode is None:
+            for sig in (signal.SIGSTOP, signal.SIGKILL):
+                try:
+                    os.killpg(process.pid, sig)
+                except (ProcessLookupError, PermissionError, OSError):
+                    pass
+            try:
+                process.communicate(timeout=1)
+            except Exception:
+                pass
+        if isinstance(error, (OSError, subprocess.SubprocessError)):
+            return None
+        raise
+    return stdout if process.returncode == 0 else None
+
+
+def journald_limit_needed(source, candidate=None):
+    """Raw bytes to install when 50-groundwork-size.conf is missing or differs, else None."""
+    if candidate:
+        wanted = read_candidate_blob(source, candidate, 'journald/50-groundwork-size.conf')
+        if wanted is None:
+            return None
+    else:
+        src = source / 'journald/50-groundwork-size.conf'
+        try:
+            if src.is_symlink() or not src.is_file():
+                return None
+            wanted = src.read_bytes()
+        except OSError:
+            return None
+    if JOURNALD_CONFIG.parent.is_symlink() or JOURNALD_CONFIG.is_symlink():
+        return None
+    try:
+        if JOURNALD_CONFIG.is_file() and JOURNALD_CONFIG.read_bytes() == wanted:
+            return None
+    except OSError:
+        pass
+    return wanted
+
+
+def paccache_uninstalled_summary():
+    """Dry-run summary when removed packages have cached copies to clear, else None."""
+    if os.environ.get(SKIP_DISK_TIDY_ENV, '') not in ('', '0'):
+        return None
+    if not shutil.which('paccache'):
+        return None
+    try:
+        output = run(['paccache', '-duk1', '--nocolor'],
+                     deadline=PRE_OMARCHY_STEP_SECONDS, capture=True,
+                     stdin=subprocess.DEVNULL, merge_stderr=True)
+    except (UpdateError, OSError):
+        return None
+    if 'no candidate packages found' in output:
+        return None
+    matches = PACCACHE_DRY_RUN_RE.findall(output)
+    if not matches:
+        return None
+    candidates, saved = matches[-1]
+    return f'{candidates}, {saved}'
+
+
+def apply_pre_omarchy_journald_limit(wanted):
+    """Install 50-groundwork-size.conf with sudo -n before omarchy update can revoke sudo."""
+    journald_dir = JOURNALD_CONFIG.parent
+    try:
+        with tempfile.TemporaryDirectory(prefix='groundwork-journald-') as staging:
+            staged = Path(staging) / '50-groundwork-size.conf'
+            staged.write_bytes(wanted)
+            staged.chmod(0o644)
+            run(['sudo', '-n', 'install', '-d', '-m', '0755', '-o', 'root', '-g', 'root', str(journald_dir)],
+                deadline=PRE_OMARCHY_STEP_SECONDS, capture=True, stdin=subprocess.DEVNULL, keep_session=True)
+            run(['sudo', '-n', 'install', '-o', 'root', '-g', 'root', '-m', '0644', '-T', str(staged), str(JOURNALD_CONFIG)],
+                deadline=PRE_OMARCHY_STEP_SECONDS, capture=True, stdin=subprocess.DEVNULL, keep_session=True)
+    except (UpdateError, OSError):
+        print('The journal size limit could not be written. Setup continues without it, and the next run tries again.',
+              file=sys.stderr, flush=True)
+        return
+    try:
+        run(['sudo', '-n', 'systemctl', 'try-restart', 'systemd-journald'],
+            deadline=PRE_OMARCHY_STEP_SECONDS, capture=True, stdin=subprocess.DEVNULL, keep_session=True)
+    except (UpdateError, OSError):
+        print('The journal size limit is written, but systemd-journald could not restart. It applies at the next boot.',
+              file=sys.stderr, flush=True)
+        return
+    print("Capped the journal at 1 GiB. Older logs beyond that are removed; upstream's limit is 4 GiB.", flush=True)
+
+
+def apply_pre_omarchy_paccache(summary):
+    """Run sudo -n paccache -ruk1 before omarchy update can revoke sudo."""
+    try:
+        run(['sudo', '-n', 'paccache', '-ruk1', '--nocolor'],
+            deadline=PRE_OMARCHY_STEP_SECONDS, capture=True,
+            stdin=subprocess.DEVNULL, keep_session=True)
+    except (UpdateError, OSError) as error:
+        print(f'Pacman cache for removed packages was not cleared before omarchy update ({error}); '
+              'disk cleanup at the end of this run tries again.', file=sys.stderr, flush=True)
+        return
+    print(f'Pacman cache for removed packages: cleared ({summary}; the newest copy of each stays).', flush=True)
+
+
+def run_pre_omarchy_root_steps(source, candidate=None):
+    """Apply optional sudo-only maintenance before omarchy update can revoke sudo.
+
+    Checks read-only whether 50-groundwork-size.conf (from `candidate`) or
+    uninstalled package cache cleanup is needed. When needed and sudo is not
+    already cached, primes sudo once in the interactive terminal (failing closed
+    if declined so omarchy update does not prompt a second time). Never prompts
+    when non-interactive or when nothing needs administrator permission.
+    """
+    wanted_journald = journald_limit_needed(source, candidate)
+    paccache_summary = paccache_uninstalled_summary()
+    if wanted_journald is None and paccache_summary is None:
+        return
+    if not sudo_active():
+        if not interactive_terminal():
+            return
+        prime_sudo()
+    if wanted_journald is not None:
+        apply_pre_omarchy_journald_limit(wanted_journald)
+    if paccache_summary is not None:
+        apply_pre_omarchy_paccache(paccache_summary)
+
+
 def update(scope, check=False):
     if platform.system() != 'Linux' or platform.machine() != 'aarch64' or not shutil.which('omarchy'):
         raise UpdateError('This updater requires Apple Silicon Omarchy. Use your platform entry point on other systems.')
@@ -2830,6 +3019,7 @@ def update(scope, check=False):
                 print('Check complete. The checkout and applied configuration were not changed.')
                 return
             if scope == 'all':
+                run_pre_omarchy_root_steps(source, candidate)
                 print('Updating Omarchy through omarchy update…', flush=True)
                 try:
                     run(['omarchy', 'update'], deadline=3600, capture=False)

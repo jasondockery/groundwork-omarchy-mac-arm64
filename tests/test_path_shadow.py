@@ -351,6 +351,45 @@ class PathShadowTest(unittest.TestCase):
         result = ps.scan(self.environ(self.pkg_bin), self.runner, commands=['opencode'], files=[])[0]
         self.assertEqual(result['status'], 'unmanaged')
 
+    def test_run_timeout_kills_entire_process_group_including_grandchild(self):
+        import signal
+        import sys
+        import time
+        from unittest.mock import patch
+
+        pid_file = self.root / 'grandchild.pid'
+        script = (
+            'import signal, subprocess, sys, time\n'
+            'signal.signal(signal.SIGTERM, signal.SIG_IGN)\n'
+            'grand = subprocess.Popen([sys.executable, "-c", '
+            '"import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(30)"])\n'
+            f'open({str(pid_file)!r}, "w").write(str(grand.pid))\n'
+            'time.sleep(30)\n'
+        )
+        with patch.object(ps, 'RUN_TIMEOUT', 0.4):
+            code, out = ps.run([sys.executable, '-c', script], os.environ.copy(), str(self.root))
+        self.assertIsNone(code)
+        self.assertEqual(out, '')
+        self.assertTrue(pid_file.is_file())
+        grand_pid = int(pid_file.read_text().strip())
+
+        def cleanup_grand():
+            try:
+                os.kill(grand_pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+        self.addCleanup(cleanup_grand)
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            try:
+                os.kill(grand_pid, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.05)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(grand_pid, 0)
+
 
 if __name__ == '__main__':
     unittest.main()
