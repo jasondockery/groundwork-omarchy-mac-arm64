@@ -2163,6 +2163,14 @@ if [[ $apply_source_only -eq 0 ]]; then
   python3 "$root/scripts/seed-obsidian.py" "${obsidian_seed_args[@]}" "${GROUNDWORK_OBSIDIAN_VAULT:-$HOME/Documents/Obsidian/my_obsidian_vault}"
 fi
 
+# Propagate SIGHUP/SIGINT/SIGTERM exit codes from non-fatal helper steps instead
+# of printing a warning and continuing apply.
+exit_if_interrupted() {
+  case "$1" in
+    129 | 130 | 143) exit "$1" ;;
+  esac
+}
+
 # Remmina VNC client for controlling remote Macs over Tailscale (issue #173).
 # Both remmina and libvncserver ship in Arch Linux ARM extra (aarch64).
 install_remmina() {
@@ -2250,6 +2258,7 @@ if [[ $apply_source_only -eq 0 ]]; then
   else
     python3 "$root/scripts/omarchy-plugins.py" || plugin_status=$?
   fi
+  exit_if_interrupted "$plugin_status"
   if [[ $plugin_status -ne 0 ]]; then
     echo "Omarchy plugins could not be applied; rerun to retry them." >&2
   fi
@@ -2547,15 +2556,23 @@ if [[ $apply_source_only -eq 0 ]]; then
   # many searches, and upstream starts one worker per core. The helper rewrites its
   # include when the text differs, and drops every stale grep-threads.gitconfig path.
   # A failure here is reported but does not stop setup.
-  python3 "$root/scripts/groundwork-grep-threads.py" apply ||
+  grep_threads_status=0
+  python3 "$root/scripts/groundwork-grep-threads.py" apply || grep_threads_status=$?
+  exit_if_interrupted "$grep_threads_status"
+  if [[ $grep_threads_status -ne 0 ]]; then
     echo "grep.threads was not set. Run groundwork-update after fixing the message above." >&2
+  fi
 
   # Commit identity guard (decision 0017, groundwork-core/docs/commit-identity.md). User-level
   # hooks call the pinned core script in place, are enabled only in owned repositories via includeIf,
   # and Claude Code attribution is filled in only where unset. Opt out with
   # groundwork-commit-guard off. A failure here is reported but does not stop setup.
-  python3 "$root/scripts/groundwork-commit-guard.py" apply --guard "$root/core/commit-guard/commit-identity-guard.sh" ||
+  commit_guard_status=0
+  python3 "$root/scripts/groundwork-commit-guard.py" apply --guard "$root/core/commit-guard/commit-identity-guard.sh" || commit_guard_status=$?
+  exit_if_interrupted "$commit_guard_status"
+  if [[ $commit_guard_status -ne 0 ]]; then
     echo "The commit identity guard was not fully applied. Run groundwork-update after fixing the message above." >&2
+  fi
 
   # Owner-routed GitHub HTTPS credentials and gh wrapper (issues #187, #191;
   # groundwork-core/git-credential). Calls core/git-credential/setup-github-https.sh
@@ -2564,8 +2581,12 @@ if [[ $apply_source_only -eq 0 ]]; then
   # mapped accounts logged in to gh; skips unlogged-in accounts cleanly without
   # leaving the helper active for them or writing SSH-to-HTTPS insteadOf rewrites.
   # A failure here is reported and does not stop setup.
-  python3 "$root/scripts/groundwork-git-credential.py" apply ||
+  git_cred_status=0
+  python3 "$root/scripts/groundwork-git-credential.py" apply || git_cred_status=$?
+  exit_if_interrupted "$git_cred_status"
+  if [[ $git_cred_status -ne 0 ]]; then
     echo "GitHub HTTPS credentials were not fully applied. Run groundwork-update after fixing the message above." >&2
+  fi
 
   # Opt-in, per-user git-filter-repo for history purges. See docs/git-filter-repo.md. The helper
   # never needs root and never runs a history rewrite.

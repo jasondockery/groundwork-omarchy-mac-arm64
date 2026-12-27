@@ -2394,7 +2394,7 @@ class BoundedSubprocessTests(unittest.TestCase):
             ready = Path(tmp) / 'ready'
             driver = Path(tmp) / 'driver.py'
             driver.write_text(
-                'import importlib.util, signal, sys\n'
+                'import importlib.util, os, signal, sys\n'
                 'def cancelled(signum, _frame):\n'
                 '    raise KeyboardInterrupt(signum)\n'
                 'for name in ("SIGINT", "SIGTERM", "SIGHUP"):\n'
@@ -2414,7 +2414,9 @@ class BoundedSubprocessTests(unittest.TestCase):
                 'try:\n'
                 '    p._run_bounded([sys.executable, "-c", child], timeout=30)\n'
                 'except KeyboardInterrupt as err:\n'
-                '    sys.exit(128 + err.args[0])\n'
+                '    signum = err.args[0]\n'
+                '    signal.signal(signum, signal.SIG_DFL)\n'
+                '    os.kill(os.getpid(), signum)\n'
             )
             with subprocess.Popen([sys.executable, str(driver)], stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
                 deadline = time.monotonic() + 5
@@ -2425,11 +2427,52 @@ class BoundedSubprocessTests(unittest.TestCase):
                 self.addCleanup(lambda: os.kill(grand_pid, signal.SIGKILL) if _pid_alive(grand_pid) else None)
                 proc.terminate()
                 proc.wait(timeout=5)
-                self.assertEqual(proc.returncode, 128 + signal.SIGTERM)
+                self.assertEqual(proc.returncode, -signal.SIGTERM)
             deadline = time.monotonic() + 2
             while time.monotonic() < deadline and _pid_alive(grand_pid):
                 time.sleep(0.05)
             self.assertFalse(_pid_alive(grand_pid), 'isolated grandchild survived SIGTERM')
+
+    def test_sigint_from_script_entrypoint_exits_with_real_signal_for_bash_wce(self):
+        import shlex
+        import signal
+        with tempfile.TemporaryDirectory(prefix='omarchy-plugins-wce-') as tmp:
+            ready = Path(tmp) / 'ready'
+            fake_bin = Path(tmp) / 'bin'
+            fake_bin.mkdir()
+            fake_omarchy_shell = fake_bin / 'omarchy-shell'
+            fake_omarchy_shell.write_text(
+                '#!/usr/bin/env bash\n'
+                f'printf ok > "{ready}"\n'
+                'sleep 30\n'
+            )
+            fake_omarchy_shell.chmod(0o755)
+            fake_uname = fake_bin / 'uname'
+            fake_uname.write_text('#!/usr/bin/env bash\necho aarch64\n')
+            fake_uname.chmod(0o755)
+            # Run SCRIPT under bash with `|| status=$?` so Bash WCE sees WIFSIGNALED(SIGINT).
+            plist = Path(tmp) / 'plugins.json'
+            plist.write_text(json.dumps({'schemaVersion': 1, 'plugins': [plugin()], 'retired': []}) + '\n')
+            bash_code = (
+                f'{shlex.quote(sys.executable)} {shlex.quote(str(SCRIPT))} || status=$?\n'
+                'echo "CONTINUED:$status"\n'
+            )
+            env = dict(os.environ, PATH=f'{fake_bin}:{os.environ.get("PATH", "")}',
+                       HYPRLAND_INSTANCE_SIGNATURE='fixture',
+                       GROUNDWORK_PLUGIN_LIST=str(plist),
+                       XDG_CONFIG_HOME=str(Path(tmp) / 'cfg'),
+                       XDG_STATE_HOME=str(Path(tmp) / 'state'))
+            with subprocess.Popen(['bash', '-c', bash_code], env=env,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                  text=True, start_new_session=True) as proc:
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline and not ready.exists():
+                    time.sleep(0.05)
+                self.assertTrue(ready.exists(), 'omarchy-plugins did not invoke child')
+                os.killpg(proc.pid, signal.SIGINT)
+                out, _ = proc.communicate(timeout=5)
+                self.assertNotIn('CONTINUED:', out)
+                self.assertIn(proc.returncode, (-signal.SIGINT, 130))
 
 
 def _pid_alive(pid):

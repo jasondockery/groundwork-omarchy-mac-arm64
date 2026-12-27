@@ -3253,6 +3253,21 @@ raise SystemExit(os.WEXITSTATUS(status))
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertIn('keyd is running.', res.stdout)
 
+    def test_exit_if_interrupted_propagates_signal_statuses_and_allows_normal_failures(self):
+        for code in (129, 130, 143):
+            res = self.run_apply_step(
+                f'status=0; (exit {code}) || status=$?; exit_if_interrupted "$status"; echo "CONTINUED"',
+                '--update', skip_prefs=True, success=False,
+            )
+            self.assertEqual(res.returncode, code, res.stderr)
+            self.assertNotIn('CONTINUED', res.stdout)
+        res = self.run_apply_step(
+            'status=0; (exit 1) || status=$?; exit_if_interrupted "$status"; echo "CONTINUED:$status"',
+            '--update', skip_prefs=True,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn('CONTINUED:1', res.stdout)
+
     def test_missing_remmina_after_pkg_add_fails_setup(self):
         self.env['FIXTURE_REMMINA_SKIP_BIN'] = '1'
         result = self.run_apply_step('install_remmina', '--without-keyd', '--without-screen-sharing', success=False)

@@ -1902,4 +1902,6 @@ if __name__ == '__main__':
         sys.exit(0)
     except KeyboardInterrupt as error:
         signum = error.args[0] if error.args and isinstance(error.args[0], int) else signal.SIGINT
+        signal.signal(signum, signal.SIG_DFL)
+        os.kill(os.getpid(), signum)
         sys.exit(128 + signum)

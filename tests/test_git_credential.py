@@ -836,7 +836,7 @@ class GitCredentialTests(unittest.TestCase):
             self.addCleanup(cleanup_grand)
             proc.terminate()
             proc.wait(timeout=5)
-            self.assertEqual(proc.returncode, 128 + signal.SIGTERM)
+            self.assertEqual(proc.returncode, -signal.SIGTERM)
         # Grandchild was killed via -pgid teardown, lock was released, and partial owned file was rolled back.
         deadline = time.monotonic() + 2
         while time.monotonic() < deadline:
