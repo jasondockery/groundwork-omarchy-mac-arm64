@@ -495,6 +495,30 @@ class ApplyTests(SyncthingCase):
         self.assertEqual([w for w in self.server.writes if 'folders' in w[1]], [])
         self.assertTrue(all(f['paused'] for f in self.server.folders.values()))
 
+    def test_apply_quiet_unchanged_suppresses_static_reminders_when_no_changes(self):
+        self.seed_config()
+        self.mark_active()
+        # First apply creates folders (changed=True), so reminders print even with quiet_unchanged.
+        first_out = io.StringIO()
+        with contextlib.redirect_stdout(first_out):
+            code = gs.apply(quiet_unchanged=True)
+        self.assertEqual(code, 0, first_out.getvalue())
+        self.assertIn('Pair with another machine using:', first_out.getvalue())
+
+        # Second apply makes zero changes, so quiet_unchanged suppresses static reminders.
+        second_out = io.StringIO()
+        with contextlib.redirect_stdout(second_out):
+            code = gs.apply(quiet_unchanged=True)
+        self.assertEqual(code, 0, second_out.getvalue())
+        self.assertEqual(second_out.getvalue(), '')
+
+        # Without quiet_unchanged (initial setup / standalone), reminders still print.
+        default_out = io.StringIO()
+        with contextlib.redirect_stdout(default_out):
+            code = gs.apply()
+        self.assertEqual(code, 0, default_out.getvalue())
+        self.assertIn('Pair with another machine using:', default_out.getvalue())
+
     def test_freetube_versioning_is_restored_with_a_versioning_only_patch(self):
         self.seed_config()
         self.mark_active()

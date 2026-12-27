@@ -510,11 +510,13 @@ def check_folder_path(folder, current):
 
 
 def ensure_folders(api, device_id):
+    changed = False
     for folder in (SHARED, FREETUBE):
         current = api.get('/rest/config/folders/' + folder['id'], allow_missing=True)
         if current is None:
             api.post('/rest/config/folders', new_folder(api, folder, device_id))
             print(f"Created the {folder['label']} folder.")
+            changed = True
             continue
         check_folder_path(folder, current)
         # A later apply never PUTs a default folder object over an existing one,
@@ -522,8 +524,10 @@ def ensure_folders(api, device_id):
         if folder is FREETUBE and not trashcan_current(current.get('versioning')):
             api.patch('/rest/config/folders/' + folder['id'], {'versioning': trashcan(current.get('versioning'))})
             print('Restored trash-can versioning on the FreeTube folder.')
+            changed = True
     separate_freetube_from_parent(api)
     reconcile_existing_obsidian(api)
+    return changed
 
 
 def separate_freetube_from_parent(api):
@@ -872,7 +876,8 @@ def generate_config(config_path):
         raise SyncthingError(f'syncthing generate did not write {config_path}.')
 
 
-def apply():
+def apply(quiet_unchanged=False):
+    changed = False
     require_supported(syncthing_version())
     install_commands()
     try:
@@ -893,13 +898,17 @@ def apply():
                              'remove the setting or adopt it here first. Syncthing was not started.')
     if ensure_dropin():
         systemctl('daemon-reload')
+        changed = True
     config_path = config_dir() / 'config.xml'
+    if not config_path.exists():
+        changed = True
     generate_config(config_path)
     if gui_tls(config_path):
         raise SyncthingError('The Syncthing GUI uses TLS here; Groundwork talks to http://' + GUI_ADDRESS + '. Nothing more was changed.')
     ensure_directories()
     addresses = listen_addresses(v4, v6) if v4 else None
     if not serving:
+        changed = True
         # Never serve on the upstream "default" listen addresses, even briefly.
         if gui_address_in_config(config_path) != GUI_ADDRESS:
             fix_gui_address_xml(config_path)
@@ -924,8 +933,10 @@ def apply():
         restart_needed = True
     if read_obsidian_vault() is None and has_terminal():
         prompt_obsidian_vault(other_folders=other_syncthing_folders_from_api(api))
-    ensure_folders(api, status['myID'])
+    if ensure_folders(api, status['myID']):
+        changed = True
     if restart_needed:
+        changed = True
         systemctl('restart', SERVICE)
         wait_for_api(api)
     confirm(api, addresses)
@@ -933,8 +944,9 @@ def apply():
         print('Tailscale has no address. Kept the listen addresses already in effect; the next apply retries them.',
               file=sys.stderr)
         return EXIT_WAITING
-    print('Syncthing is running as a user service and shares ~/Shared over the tailnet.')
-    print('Pair with another machine using: groundwork syncthing-pair show')
+    if not quiet_unchanged or changed:
+        print('Syncthing is running as a user service and shares ~/Shared over the tailnet.')
+        print('Pair with another machine using: groundwork syncthing-pair show')
     return 0
 
 
@@ -1497,6 +1509,8 @@ def parse_add(args):
 def main(args):
     if args == ['apply']:
         return apply()
+    if args == ['apply', '--quiet-unchanged']:
+        return apply(quiet_unchanged=True)
     if args == ['status']:
         return pair_status()
     if args[:1] == ['pair']:

@@ -232,12 +232,13 @@ def service_active_state():
     return (result.stdout or '').strip()
 
 
-def configure():
+def configure(quiet_unchanged=False):
     path = config_path()
     private_directory(path.parent)
     # A failed restart leaves the new helper and unit in place. The marker
     # is the only record that the running process still has the old ones.
     changed = restart_is_pending()
+    restarted = False
     if path.exists() or path.is_symlink():
         read_config(path)
         # A valid hand edit, such as a new password, is still the file WayVNC
@@ -288,14 +289,17 @@ def configure():
                 action = 'keep'
         if action == 'restart':
             restart_screen_share(path)
+            restarted = True
         elif action == 'clear':
             finish_restart_record(path)
     elif service_active_state() == 'failed':
         # Unchanged files leave an active or reloading unit alone. A failed
         # unit is still down, so bring the listener back.
         restart_screen_share(path)
-    print('Screen sharing enabled for desktop login; it waits for Tailscale sign-in.')
-    print('Show its password in a local terminal: groundwork-screen-share password')
+        restarted = True
+    if not quiet_unchanged or changed or restarted:
+        print('Screen sharing enabled for desktop login; it waits for Tailscale sign-in.')
+        print('Show its password in a local terminal: groundwork-screen-share password')
 
 
 def restart_screen_share(path):
@@ -325,16 +329,37 @@ def tailscale_address():
 def stop_child(child, wait=5):
     if not child or child.poll() is not None:
         return
+    # Only signal -pgid when the child leads its own process group (never our own).
+    own_group = False
+    pid = getattr(child, 'pid', None)
+    if isinstance(pid, int):
+        try:
+            own_group = os.getpgid(pid) == pid and pid != os.getpgrp()
+        except OSError:
+            own_group = False
     # WayVNC holds the listener until it exits. Block SIGTERM for the wait so
     # a stop that arrives during an address change stays pending, then exit
     # once the mask is restored.
     signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGTERM])
     try:
-        child.terminate()
+        if own_group:
+            try:
+                os.killpg(child.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+        else:
+            child.terminate()
         try:
             child.wait(timeout=wait)
         except subprocess.TimeoutExpired:
-            child.kill()
+            if own_group:
+                for sig in (signal.SIGSTOP, signal.SIGKILL):
+                    try:
+                        os.killpg(child.pid, sig)
+                    except ProcessLookupError:
+                        pass
+            else:
+                child.kill()
             child.wait(timeout=wait)
     finally:
         pending = signal.SIGTERM in signal.sigpending()
@@ -494,7 +519,7 @@ def start_server(address, runtime):
             'wayvnc', '--config=' + str(config_path()),
             '--socket=' + str(runtime / 'control'), '--log-level=error',
             'fd:' + str(listener.fileno())], pass_fds=(listener.fileno(),),
-            env=wayvnc_environment())
+            env=wayvnc_environment(), start_new_session=True)
 
 
 def serve():
@@ -527,10 +552,12 @@ def serve():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=('configure', 'serve', 'password'))
+    parser.add_argument('--quiet-unchanged', action='store_true',
+                        help='Suppress static reminders when configure makes no changes.')
     args = parser.parse_args()
     try:
         if args.action == 'configure':
-            configure()
+            configure(quiet_unchanged=args.quiet_unchanged)
         elif args.action == 'serve':
             serve()
         else:

@@ -166,6 +166,7 @@ class GitCredentialTests(unittest.TestCase):
             'XDG_STATE_HOME': str(self.home / '.local/state'),
             'XDG_CACHE_HOME': str(self.home / '.cache'),
             'PATH': f'{self.wrapper_dir}:{self.bin}',
+            'GROUNDWORK_GH_TRUSTED_PATHS': '',
             'GIT_CONFIG_NOSYSTEM': '1',
             'GIT_TERMINAL_PROMPT': '0',
             'GIT_ASKPASS': 'true',
@@ -506,7 +507,7 @@ class GitCredentialTests(unittest.TestCase):
         setup_script = REPO / 'core/git-credential/setup-github-https.sh'
         bare = subprocess.run(
             ['bash', str(setup_script)],
-            env=self.env,
+            env=dict(self.env, GROUNDWORK_GH_TRUSTED_PATHS=str(gh_path)),
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
@@ -670,16 +671,18 @@ class GitCredentialTests(unittest.TestCase):
         wrapper = self.wrapper_dir / 'gh'
         self.assertTrue(wrapper.is_file())
 
-        # Case 1: wrapper is installed, but real gh (self.bin) precedes wrapper_dir on PATH.
-        shadowed_env = dict(self.env, PATH=f'{self.bin}:{self.wrapper_dir}')
+        # Case 1: wrapper is installed, but real gh (self.bin, e.g. a trusted system location)
+        # precedes wrapper_dir on PATH.
+        shadowed_env = dict(self.env, PATH=f'{self.bin}:{self.wrapper_dir}',
+                            GROUNDWORK_GH_TRUSTED_PATHS=str(gh_path))
         problems, _ = gc.report(shadowed_env)
         self.assertEqual(len(problems), 1, problems)
         self.assertIn(f'first gh on PATH is {gh_path}', problems[0])
         self.assertIn('fix:', problems[0])
 
-        # Case 2: wrapper file is missing.
+        # Case 2: wrapper file is missing while real gh is still at a trusted location.
         wrapper.unlink()
-        problems, _ = gc.report(self.env)
+        problems, _ = gc.report(dict(self.env, GROUNDWORK_GH_TRUSTED_PATHS=str(gh_path)))
         self.assertEqual(len(problems), 1, problems)
         self.assertIn('owner-routed gh wrapper is not installed', problems[0])
         self.assertIn('fix:', problems[0])

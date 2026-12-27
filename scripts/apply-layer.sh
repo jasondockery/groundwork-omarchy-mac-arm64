@@ -380,7 +380,7 @@ tailscale_admin_url='https://login.tailscale.com/admin/machines'
 tailscale_admin_icon='https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/png/tailscale-light.png'
 tailscale_signed_in() {
   local status_json
-  status_json=$(timeout 15 tailscale status --json 2>/dev/null) || return 1
+  status_json=$(timeout --kill-after=2s 15 tailscale status --json 2>/dev/null) || return 1
   printf '%s' "$status_json" | python3 -c 'import json,sys
 try:
     data=json.loads(sys.stdin.read())
@@ -391,7 +391,7 @@ raise SystemExit(0 if isinstance(data, dict) and data.get("BackendState")=="Runn
 tailscale_operator_current() {
   local prefs
   [[ -n ${USER:-} ]] || return 1
-  prefs=$(timeout 15 tailscale debug prefs 2>/dev/null) || return 1
+  prefs=$(timeout --kill-after=2s 15 tailscale debug prefs 2>/dev/null) || return 1
   printf '%s' "$prefs" | python3 -c 'import json,os,sys
 try:
     data=json.loads(sys.stdin.read())
@@ -447,7 +447,7 @@ install_tailscale() {
     echo "Neither omarchy-runs-tailscale nor omarchy-installed-service-tailscale is on PATH. Update Omarchy, then rerun ./install.sh. Tailscale was left unchanged." >&2
     exit 1
   fi
-  timeout 15 "$helper" >/dev/null 2>&1 || helper_status=$?
+  timeout --kill-after=2s 15 "$helper" >/dev/null 2>&1 || helper_status=$?
   if [[ $helper_status -eq 124 ]]; then
     echo "Omarchy's Tailscale check did not finish within 15 seconds, so setup left Tailscale unchanged." >&2
     tailscale_login_needed
@@ -1053,7 +1053,7 @@ privileged_changes_needed() {
   if [[ $with_tailscale -eq 1 ]] && tailscale_helper=$(tailscale_status_helper); then
     # 124 is the 15-second timeout, and decision 0025 does not ask for administrator permission.
     local helper_status=0
-    timeout 15 "$tailscale_helper" >/dev/null 2>&1 || helper_status=$?
+    timeout --kill-after=2s 15 "$tailscale_helper" >/dev/null 2>&1 || helper_status=$?
     if [[ $helper_status -eq 0 ]]; then
       if tailscale_signed_in && ! tailscale_operator_current; then
         return 0
@@ -1618,7 +1618,9 @@ apply_bitwarden_step() {
   fi
 }
 freetube_ready=1
+obsidian_changed=0
 if [[ $apply_source_only -eq 0 ]]; then
+  command -v obsidian >/dev/null || obsidian_changed=1
   install_package obsidian
   install_package bitwarden-cli bw
   apply_bitwarden_step
@@ -1632,9 +1634,11 @@ fi
 # files are written: the empty upstream pipeline stays flat. The user unit is
 # enabled for the next graphical login and is not started during apply.
 install_easyeffects() {
-  local reload_ok=0 enable_ok=0
+  local reload_ok=0 enable_ok=0 changed=0
+  command -v easyeffects >/dev/null || changed=1
   install_package easyeffects
   if [[ $updating -eq 0 ]] || ! easyeffects_plugins_present; then
+    easyeffects_plugins_present || changed=1
     omarchy pkg add lsp-plugins-lv2
     if ! easyeffects_plugins_present; then
       echo "lsp-plugins-lv2 is still unavailable after omarchy pkg add. The helper may skip packages absent from the current feed." >&2
@@ -1662,11 +1666,18 @@ install_easyeffects() {
     exit 1
   fi
   if ! easyeffects_unit_current; then
+    changed=1
     if [[ -e $easyeffects_unit ]]; then
       mv --backup=numbered -- "$easyeffects_unit" "${easyeffects_unit}.bak-omarchy-groundwork"
       echo "Backed up $easyeffects_unit as ${easyeffects_unit}.bak-omarchy-groundwork (or a numbered predecessor)."
     fi
     cp -- "$easyeffects_unit_src" "$easyeffects_unit"
+  fi
+  if [[ -e $easyeffects_enable_marker || -L $easyeffects_enable_marker || -e $easyeffects_legacy_restart_marker || -L $easyeffects_legacy_restart_marker ]]; then
+    changed=1
+  fi
+  if [[ $updating -eq 1 && $changed -eq 0 ]]; then
+    systemctl --user is-enabled --quiet "$easyeffects_unit_name" 2>/dev/null || changed=1
   fi
   # Enable only. start, --now, and try-restart would insert filters into a live
   # session, or launch a process with no display. The unit starts at the next
@@ -1680,7 +1691,9 @@ install_easyeffects() {
   fi
   if [[ $reload_ok -eq 1 && $enable_ok -eq 1 ]]; then
     easyeffects_clear_enable_needed
-    echo "EasyEffects is installed. Its user service $easyeffects_unit_name is enabled and starts at the next desktop login. The default pipeline is empty, so sound stays uncolored until you add a preset. Open it from Super+Space. Per-output presets: docs/apps.md#easyeffects"
+    if [[ $updating -eq 0 || $changed -eq 1 ]]; then
+      echo "EasyEffects is installed. Its user service $easyeffects_unit_name is enabled and starts at the next desktop login. The default pipeline is empty, so sound stays uncolored until you add a preset. Open it from Super+Space. Per-output presets: docs/apps.md#easyeffects"
+    fi
   else
     easyeffects_mark_enable_needed
     echo "EasyEffects is installed. Its user service is not enabled yet. From a desktop login, run:" >&2
@@ -1870,9 +1883,13 @@ install_antigravity() {
       echo "T3 Code's Antigravity provider was not pinned. Fix the message above, then rerun ./install.sh or update-all." >&2
       exit 1
     elif [[ $merge_report == added || $merge_report == 'already-present pinned' ]]; then
-      echo "agy is installed. T3 Code's Antigravity provider is enabled with binaryPath pinned to that agy. Sign in from T3 Code: Settings, Providers, Antigravity, Sign in. See docs/apps/antigravity.md."
+      if [[ $updating -eq 0 || $agy_added -eq 1 || $merge_report == added ]]; then
+        echo "agy is installed. T3 Code's Antigravity provider is enabled with binaryPath pinned to that agy. Sign in from T3 Code: Settings, Providers, Antigravity, Sign in. See docs/apps/antigravity.md."
+      fi
     elif [[ $merge_report == already-present ]]; then
-      echo "agy is installed. T3 Code already has an Antigravity provider entry, so settings.json was left unchanged."
+      if [[ $updating -eq 0 || $agy_added -eq 1 ]]; then
+        echo "agy is installed. T3 Code already has an Antigravity provider entry, so settings.json was left unchanged."
+      fi
     fi
   fi
   if [[ $desktop_ok -eq 1 ]]; then
@@ -1882,7 +1899,9 @@ install_antigravity() {
     python3 "$root/scripts/groundwork-antigravity.py" bind || bind_status=$?
     if [[ $bind_status -eq 0 || $bind_status -eq 10 ]]; then
       [[ $bind_status -ne 10 ]] || antigravity_bound=1
-      echo "Antigravity Desktop is installed. Open it from the app launcher. Super+Shift+V focuses it after Hyprland loads the binding."
+      if [[ $updating -eq 0 || $desktop_added -eq 1 || $bind_status -eq 10 ]]; then
+        echo "Antigravity Desktop is installed. Open it from the app launcher. Super+Shift+V focuses it after Hyprland loads the binding."
+      fi
     else
       echo "Antigravity Desktop is installed. Its key binding was not applied." >&2
     fi
@@ -1904,8 +1923,9 @@ fi
 # to date. `little-arms` ships in Omarchy's official `omarchy` pacman repo.
 rex_installer_url='https://pkgs.superlogical.com/rex/install.sh'
 install_rex() {
-  local rex_installer="" seed_report="" seed_status=0
+  local rex_installer="" seed_report="" seed_status=0 rex_changed=0
   if ! command -v rex >/dev/null; then
+    rex_changed=1
     rex_installer=$(mktemp)
     if ! curl --proto '=https' --proto-redir '=https' --tlsv1.2 --connect-timeout 10 --max-time 60 \
       -fsSL -o "$rex_installer" "$rex_installer_url"; then
@@ -1928,7 +1948,9 @@ install_rex() {
   if command -v systemctl >/dev/null && systemctl --user show-environment >/dev/null 2>&1; then
     if ! systemctl --user is-enabled --quiet rex.socket 2>/dev/null &&
       ! systemctl --user is-enabled --quiet rex.service 2>/dev/null; then
-      if ! rex server install </dev/null; then
+      if rex server install </dev/null; then
+        rex_changed=1
+      else
         echo "Rex user service could not be installed; run 'rex server install' once your systemd user session is active." >&2
       fi
     fi
@@ -1937,6 +1959,7 @@ install_rex() {
   fi
 
   if ! command -v little-arms >/dev/null; then
+    rex_changed=1
     omarchy pkg add little-arms
     if ! command -v little-arms >/dev/null; then
       echo "little-arms is still unavailable after installing from the omarchy repository." >&2
@@ -1950,7 +1973,7 @@ install_rex() {
     exit 1
   elif [[ $seed_report == seeded ]]; then
     echo "Rex is installed with little-arms and a default ~/.config/rex/init.lua. See docs/apps/rex.md."
-  else
+  elif [[ $updating -eq 0 || $rex_changed -eq 1 ]]; then
     echo "Rex is installed with little-arms; existing ~/.config/rex/init.lua was left unchanged. See docs/apps/rex.md."
   fi
 }
@@ -1961,8 +1984,10 @@ apply_brave_extension_step() {
   # is the one Chromium's standalone lookup uses. No account state, profile
   # database, or forced-install policy is written. If Brave ignores the manifest,
   # that is reported from the machine; it is not fixed by forcing the extension.
+  local extension_changed=0
   if command -v chromium >/dev/null || brave_package_command; then
     if [[ $updating -eq 0 ]] || ! chromium_extension_current; then
+      extension_changed=1
       # Chromium and Brave must traverse both directories even when setup uses umask 077.
       # Explicit modes also repair directories created by an earlier setup run.
       sudo install -d -m 755 "$chromium_dir" "$extension_dir"
@@ -1973,12 +1998,14 @@ apply_brave_extension_step() {
     fi
     # Brave's brave-bin reads the same /usr/share/chromium/extensions manifest.
     # A Brave Flatpak or another brave command does not.
-    if command -v chromium >/dev/null && brave_package_command; then
-      echo "Bitwarden's official extension is registered for Chromium and Brave. Restart each of them, approve it if prompted, and sign in in each profile."
-    elif brave_package_command; then
-      echo "Bitwarden's official extension is registered for Brave. Restart Brave, approve it if prompted, and sign in in each profile."
-    else
-      echo "Bitwarden's official extension is registered for Chromium. Restart Chromium, approve it if prompted, and sign in in each profile."
+    if [[ $updating -eq 0 || $extension_changed -eq 1 ]]; then
+      if command -v chromium >/dev/null && brave_package_command; then
+        echo "Bitwarden's official extension is registered for Chromium and Brave. Restart each of them, approve it if prompted, and sign in in each profile."
+      elif brave_package_command; then
+        echo "Bitwarden's official extension is registered for Brave. Restart Brave, approve it if prompted, and sign in in each profile."
+      else
+        echo "Bitwarden's official extension is registered for Chromium. Restart Chromium, approve it if prompted, and sign in in each profile."
+      fi
     fi
   else
     echo "Neither Chromium nor Brave is installed, so the Bitwarden extension was not registered. Google Chrome is not covered; install Bitwarden from the Chrome Web Store, or rerun setup after installing Brave."
@@ -2129,7 +2156,11 @@ if [[ $apply_source_only -eq 0 ]]; then
     echo "mise is not installed, so the Node pin was skipped."
   fi
 
-  python3 "$root/scripts/seed-obsidian.py" "${GROUNDWORK_OBSIDIAN_VAULT:-$HOME/Documents/Obsidian/my_obsidian_vault}"
+  obsidian_seed_args=()
+  if [[ $updating -eq 1 && $obsidian_changed -eq 0 ]]; then
+    obsidian_seed_args+=(--quiet-unchanged)
+  fi
+  python3 "$root/scripts/seed-obsidian.py" "${obsidian_seed_args[@]}" "${GROUNDWORK_OBSIDIAN_VAULT:-$HOME/Documents/Obsidian/my_obsidian_vault}"
 fi
 
 # Remmina VNC client for controlling remote Macs over Tailscale (issue #173).
@@ -2149,8 +2180,14 @@ if [[ $apply_source_only -eq 0 ]]; then
   install_remmina
 
   if [[ $with_screen_sharing -eq 1 ]]; then
+    screen_share_changed=0
+    command -v wayvnc >/dev/null || screen_share_changed=1
     install_package wayvnc
-    python3 "$root/scripts/groundwork-screen-share.py" configure
+    screen_share_args=(configure)
+    if [[ $updating -eq 1 && $screen_share_changed -eq 0 ]]; then
+      screen_share_args+=(--quiet-unchanged)
+    fi
+    python3 "$root/scripts/groundwork-screen-share.py" "${screen_share_args[@]}"
     if command -v ufw >/dev/null && { [[ $updating -eq 0 ]] || ! screen_share_rule_current; }; then
       sudo ufw "${screen_share_rule[@]}"
       python3 "$root/scripts/groundwork-update.py" marker write ufw-screen-share-rule "${screen_share_rule[*]}"
@@ -2218,8 +2255,11 @@ if [[ $apply_source_only -eq 0 ]]; then
   fi
 
   if [[ $with_keyd -eq 1 ]]; then
+    keyd_changed=0
+    command -v keyd >/dev/null || keyd_changed=1
     install_package keyd
     if [[ $updating -eq 0 ]] || ! keyd_current; then
+      keyd_changed=1
       sudo mkdir -p "$(dirname "$keyd_config")"
       if ! sudo cmp -s "$root/keyd/default.conf" "$keyd_config"; then
         # GNU cp keeps a numbered backup of an existing config, including on reruns.
@@ -2228,7 +2268,9 @@ if [[ $apply_source_only -eq 0 ]]; then
       sudo systemctl enable --now keyd
       sudo keyd reload
     fi
-    echo "keyd is running. A tap of Caps Lock is Escape. Holding it is Control."
+    if [[ $updating -eq 0 || $keyd_changed -eq 1 ]]; then
+      echo "keyd is running. A tap of Caps Lock is Escape. Holding it is Control."
+    fi
   else
     echo "Skipped keyd setup; any existing keyd configuration and service were left alone."
   fi
@@ -2540,8 +2582,10 @@ fi
 syncthing_problem=""
 syncthing_pending_note=""
 install_syncthing() {
-  local bin status=0 apply_status=0 pending=""
+  local bin status=0 apply_status=0 pending="" syncthing_changed=0
+  local -a syncthing_args=(apply)
   syncthing_pending_note=""
+  command -v syncthing >/dev/null || syncthing_changed=1
   install_package syncthing
   bin=$(command -v syncthing)
   # Apple Silicon kernels use 16 KiB pages. A non-ELF wrapper is skipped here;
@@ -2556,12 +2600,16 @@ install_syncthing() {
     exit 1
   fi
   if syncthing_linger_needed; then
+    syncthing_changed=1
     if ! sudo loginctl enable-linger "$syncthing_user"; then
       pending="Lingering is not enabled, so Syncthing starts at login instead of boot."
       echo "Could not enable lingering for $syncthing_user. $pending Rerun groundwork-update." >&2
     fi
   fi
-  python3 "$root/scripts/groundwork-syncthing.py" apply || apply_status=$?
+  if [[ $updating -eq 1 && $syncthing_changed -eq 0 ]]; then
+    syncthing_args+=(--quiet-unchanged)
+  fi
+  python3 "$root/scripts/groundwork-syncthing.py" "${syncthing_args[@]}" || apply_status=$?
   case $apply_status in
     0) ;;
     75)

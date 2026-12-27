@@ -176,6 +176,9 @@ class UpdateTests(unittest.TestCase):
         for item in self.patches:
             item.start()
             self.addCleanup(item.stop)
+        self.sudo_active_patch = patch.object(updater, 'sudo_active', return_value=False)
+        self.sudo_active_patch.start()
+        self.addCleanup(self.sudo_active_patch.stop)
         self.remote = self.root / 'origin.git'
         self.seed = self.root / 'seed'
         self.source = self.root / 'source'
@@ -1550,6 +1553,141 @@ def run_report(label, argv, deadline):
             updater.update('all')
         self.assertEqual(self.blip_update_calls(), [['omarchy', 'plugin', 'update', 'nixfred.blip']])
         self.assertNotIn('Re-run blip-setup.', output.getvalue())
+
+    def seed_journald_source(self, text='[Journal]\nSystemMaxUse=1G\n'):
+        (self.seed / 'journald').mkdir(exist_ok=True)
+        (self.seed / 'journald/50-groundwork-size.conf').write_text(text)
+        self.commit(self.seed)
+        self.command('git', '-C', str(self.seed), 'push', 'origin', 'main')
+        self.command('git', '-C', str(self.source), 'pull', '--ff-only', 'origin', 'main')
+        self.initial = self.git('rev-parse', 'HEAD')
+
+    def test_update_all_applies_journald_and_paccache_before_omarchy_update_when_sudo_active(self):
+        self.seed_journald_source()
+        journald_target = self.root / 'etc/systemd/journald.conf.d/50-groundwork-size.conf'
+        self.pacman_answers[('paccache', '-duk1', '--nocolor')] = (
+            '==> finished dry run: 4 candidates (disk space saved: 209.67 MiB)\n'
+        )
+        output = io.StringIO()
+        with redirect_stdout(output), \
+             patch.object(updater, 'JOURNALD_CONFIG', journald_target), \
+             patch.object(updater, 'sudo_active', return_value=True):
+            updater.update('all')
+        omarchy_index = self.machine_calls.index(['omarchy', 'update'])
+        pre_calls = self.machine_calls[:omarchy_index]
+        pre_kwargs = self.machine_kwargs[:omarchy_index]
+        self.assertIn(['sudo', '-n', 'install', '-d', '-m', '0755', '-o', 'root', '-g', 'root',
+                       str(journald_target.parent)], pre_calls)
+        self.assertIn(['sudo', '-n', 'install', '-o', 'root', '-g', 'root', '-m', '0644', '-T',
+                       str(self.source / 'journald/50-groundwork-size.conf'), str(journald_target)], pre_calls)
+        self.assertIn(['sudo', '-n', 'systemctl', 'try-restart', 'systemd-journald'], pre_calls)
+        self.assertIn(['paccache', '-duk1', '--nocolor'], pre_calls)
+        self.assertIn(['sudo', '-n', 'paccache', '-ruk1', '--nocolor'], pre_calls)
+        for call, kw in zip(pre_calls, pre_kwargs):
+            if call[0] == 'sudo':
+                self.assertEqual(call[1], '-n', call)
+                self.assertEqual(kw.get('stdin'), subprocess.DEVNULL, call)
+                self.assertIs(kw.get('keep_session'), True, call)
+        paccache_idx = pre_calls.index(['paccache', '-duk1', '--nocolor'])
+        self.assertIs(pre_kwargs[paccache_idx].get('merge_stderr'), True)
+        self.assertIn('Capped the journal at 1 GiB.', output.getvalue())
+        self.assertIn('209.67 MiB', output.getvalue())
+
+    def test_update_all_skips_pre_omarchy_root_steps_when_sudo_not_active(self):
+        self.seed_journald_source()
+        journald_target = self.root / 'etc/systemd/journald.conf.d/50-groundwork-size.conf'
+        self.pacman_answers[('paccache', '-duk1', '--nocolor')] = (
+            '==> finished dry run: 4 candidates (disk space saved: 209.67 MiB)\n'
+        )
+        with patch.object(updater, 'JOURNALD_CONFIG', journald_target), \
+             patch.object(updater, 'sudo_active', return_value=False):
+            updater.update('all')
+        self.assertEqual(self.machine_calls[0], ['omarchy', 'update'])
+        self.assertFalse(any(call[0] in ('sudo', 'paccache') for call in self.machine_calls))
+
+    def test_update_all_pre_omarchy_steps_respect_current_config_empty_cache_and_skip_env(self):
+        content = '[Journal]\nSystemMaxUse=1G\n'
+        self.seed_journald_source(content)
+        journald_target = self.root / 'etc/systemd/journald.conf.d/50-groundwork-size.conf'
+        journald_target.parent.mkdir(parents=True)
+        journald_target.write_text(content)
+        self.pacman_answers[('paccache', '-duk1', '--nocolor')] = (
+            '==> no candidate packages found for pruning\n'
+        )
+        with patch.object(updater, 'JOURNALD_CONFIG', journald_target), \
+             patch.object(updater, 'sudo_active', return_value=True):
+            updater.update('all')
+        omarchy_index = self.machine_calls.index(['omarchy', 'update'])
+        self.assertEqual(self.machine_calls[:omarchy_index], [['paccache', '-duk1', '--nocolor']])
+
+        # GROUNDWORK_SKIP_DISK_TIDY skips paccache but still applies missing journald config.
+        journald_target.unlink()
+        self.machine_calls.clear()
+        self.machine_kwargs.clear()
+        with patch.dict(os.environ, {updater.SKIP_DISK_TIDY_ENV: '1'}), \
+             patch.object(updater, 'JOURNALD_CONFIG', journald_target), \
+             patch.object(updater, 'sudo_active', return_value=True):
+            updater.update('all')
+        omarchy_index = self.machine_calls.index(['omarchy', 'update'])
+        pre_calls = self.machine_calls[:omarchy_index]
+        self.assertFalse(any('paccache' in call for call in pre_calls))
+        self.assertIn(['sudo', '-n', 'systemctl', 'try-restart', 'systemd-journald'], pre_calls)
+
+        # Layer-only update and --check never run pre-omarchy root steps.
+        self.machine_calls.clear()
+        self.machine_kwargs.clear()
+        with patch.object(updater, 'JOURNALD_CONFIG', journald_target), \
+             patch.object(updater, 'sudo_active', return_value=True):
+            updater.update('layer')
+            updater.update('all', check=True)
+        self.assertFalse(any(call[0] in ('sudo', 'paccache') for call in self.machine_calls))
+
+    def test_update_all_pre_omarchy_root_step_failures_are_nonfatal(self):
+        self.seed_journald_source()
+        journald_target = self.root / 'etc/systemd/journald.conf.d/50-groundwork-size.conf'
+        self.pacman_answers[('paccache', '-duk1', '--nocolor')] = (
+            '==> finished dry run: 2 candidates (disk space saved: 50.00 MiB)\n'
+        )
+        self.pacman_answers[('sudo', '-n', 'install', '-d', '-m', '0755', '-o', 'root', '-g', 'root',
+                             str(journald_target.parent))] = updater.UpdateError('sudo failed')
+        self.pacman_answers[('sudo', '-n', 'paccache', '-ruk1', '--nocolor')] = updater.UpdateError('paccache failed')
+        errors = io.StringIO()
+        with redirect_stderr(errors), \
+             patch.object(updater, 'JOURNALD_CONFIG', journald_target), \
+             patch.object(updater, 'sudo_active', return_value=True):
+            result = updater.update('all')
+        self.assertEqual(result, 'completed')
+        self.assertIn(['omarchy', 'update'], self.machine_calls)
+        self.assertIn('journal size limit could not be written', errors.getvalue())
+        self.assertIn('not cleared before omarchy update', errors.getvalue())
+
+    def test_sudo_active_probing_uses_noninteractive_keep_session_and_never_prompts(self):
+        self.run_patch.stop()
+        self.sudo_active_patch.stop()
+        try:
+            fake_bin = self.root / 'sudo-bin'
+            fake_bin.mkdir()
+            log = self.root / 'sudo-probe.log'
+            fake_sudo = fake_bin / 'sudo'
+            fake_sudo.write_text(
+                '#!/bin/bash\n'
+                f'printf "%s\\n" "$*" >> "{log}"\n'
+                '[[ "${1:-}" == -n && "${2:-}" == true ]] || exit 98\n'
+                'exit "${FIXTURE_SUDO_RC:-1}"\n'
+            )
+            fake_sudo.chmod(0o755)
+            with patch.object(updater.shutil, 'which', side_effect=lambda name: str(fake_sudo) if name == 'sudo' else None), \
+                 patch.object(updater.os, 'geteuid', return_value=1000), \
+                 patch.dict(os.environ, {'PATH': f'{fake_bin}:{os.environ.get("PATH", "")}', 'FIXTURE_SUDO_RC': '0'}):
+                self.assertTrue(updater.sudo_active())
+            with patch.object(updater.shutil, 'which', side_effect=lambda name: str(fake_sudo) if name == 'sudo' else None), \
+                 patch.object(updater.os, 'geteuid', return_value=1000), \
+                 patch.dict(os.environ, {'PATH': f'{fake_bin}:{os.environ.get("PATH", "")}', 'FIXTURE_SUDO_RC': '1'}):
+                self.assertFalse(updater.sudo_active())
+            self.assertEqual(log.read_text().splitlines(), ['-n true', '-n true'])
+        finally:
+            self.sudo_active_patch.start()
+            self.run_patch.start()
 
 
 class T3CandidateTests(unittest.TestCase):

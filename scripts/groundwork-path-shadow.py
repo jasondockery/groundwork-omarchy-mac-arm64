@@ -35,6 +35,7 @@ import json
 import os
 from pathlib import Path
 import shlex
+import signal
 import subprocess
 import sys
 
@@ -66,15 +67,39 @@ BRIEF_STATUSES = ('shadowed', 'unknown')
 RUN_TIMEOUT = 10
 
 
+def _kill_process_group(pid):
+    """Freeze then force-kill a subprocess's entire process group."""
+    for sig in (signal.SIGSTOP, signal.SIGKILL):
+        try:
+            os.killpg(pid, sig)
+        except (ProcessLookupError, PermissionError, OSError):
+            pass
+
+
 def run(argv, environ, cwd):
     """Return (returncode, stdout). A missing or slow command returns (None, '')."""
     try:
-        done = subprocess.run(argv, env=environ, cwd=cwd, stdin=subprocess.DEVNULL,
-                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                              text=True, timeout=RUN_TIMEOUT)
-    except (OSError, subprocess.SubprocessError):
+        process = subprocess.Popen(argv, env=environ, cwd=cwd, stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                   text=True, start_new_session=True)
+    except OSError:
         return None, ''
-    return done.returncode, done.stdout
+    try:
+        stdout, _ = process.communicate(timeout=RUN_TIMEOUT)
+    except BaseException as error:
+        _kill_process_group(process.pid)
+        try:
+            process.kill()
+        except OSError:
+            pass
+        try:
+            process.communicate(timeout=1)
+        except Exception:
+            pass
+        if isinstance(error, (OSError, subprocess.SubprocessError)):
+            return None, ''
+        raise
+    return process.returncode, stdout
 
 
 def path_dirs(environ):

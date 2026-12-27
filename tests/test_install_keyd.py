@@ -456,6 +456,8 @@ elif name == 'systemctl':
         # Not serving yet unless a test says otherwise.
         sys.exit(0 if os.environ.get('FIXTURE_SYNCTHING_ACTIVE') == '1' else 3)
     if args[:1] == ['--user'] and 'groundwork-easyeffects.service' in args:
+        if 'is-enabled' in args and os.environ.get('FIXTURE_EASYEFFECTS_ENABLED') == '0':
+            sys.exit(1)
         sys.exit(int(os.environ.get('FIXTURE_EASYEFFECTS_SYSTEMCTL_STATUS', '0')))
     if args == ['--user', 'show-environment']:
         sys.exit(int(os.environ.get('FIXTURE_SYSTEMD_USER_STATUS', '0')))
@@ -3148,6 +3150,108 @@ raise SystemExit(os.WEXITSTATUS(status))
         self.assertIn(['omarchy', 'pkg', 'add', 'remmina'], calls)
         self.assertNotIn(['omarchy', 'pkg', 'add', 'libvncserver'], calls)
         self.assertTrue((self.bin / 'remmina').exists())
+
+    def test_update_quiets_unchanged_onboarding_and_keeps_changed_and_drift(self):
+        # Seed already-applied state for EasyEffects, Antigravity, Rex, Obsidian,
+        # Bitwarden extension, and keyd so an unchanged --update stays quiet.
+        self.enable_pacman()
+        self.prepare_routine_update('--with-keyd', '--without-screen-sharing')
+        # EasyEffects unchanged during --update -> quiet; changed (disabled) -> prints; failed -> stderr.
+        res = self.run_apply_step('install_easyeffects', '--update', skip_prefs=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertNotIn('EasyEffects is installed.', res.stdout)
+
+        self.env['FIXTURE_EASYEFFECTS_ENABLED'] = '0'
+        res = self.run_apply_step('install_easyeffects', '--update', skip_prefs=True)
+        self.env.pop('FIXTURE_EASYEFFECTS_ENABLED', None)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn('EasyEffects is installed.', res.stdout)
+
+        self.env['FIXTURE_EASYEFFECTS_SYSTEMCTL_STATUS'] = '1'
+        res = self.run_apply_step('install_easyeffects', '--update', skip_prefs=True)
+        self.env.pop('FIXTURE_EASYEFFECTS_SYSTEMCTL_STATUS', None)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn('user service is not enabled yet', res.stderr)
+
+        # Rex unchanged during --update -> quiet; newly seeded init.lua -> prints.
+        self.env['FIXTURE_REX_SERVICE_ENABLED'] = '1'
+        res = self.run_apply_step('install_rex', '--update', skip_prefs=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertNotIn('Rex is installed with little-arms', res.stdout)
+
+        (self.root / 'home/.config/rex/init.lua').unlink()
+        res = self.run_apply_step('install_rex', '--update', skip_prefs=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn('Rex is installed with little-arms and a default ~/.config/rex/init.lua', res.stdout)
+        self.env.pop('FIXTURE_REX_SERVICE_ENABLED', None)
+
+        # Antigravity unchanged during --update -> quiet; changed (settings/binding recreated) -> prints.
+        res = self.run_apply_step('install_antigravity', '--update', skip_prefs=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertNotIn('agy is installed.', res.stdout)
+        self.assertNotIn('Antigravity Desktop is installed.', res.stdout)
+
+        (self.root / 'home/.t3/userdata/settings.json').unlink()
+        (self.root / 'home/.config/hypr/bindings.lua').unlink()
+        res = self.run_apply_step('install_antigravity', '--update', skip_prefs=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn('agy is installed.', res.stdout)
+        self.assertIn('Antigravity Desktop is installed.', res.stdout)
+
+        # Actionable drift (symlink bindings.lua) still prints to stderr.
+        bindings = self.root / 'home/.config/hypr/bindings.lua'
+        bindings.unlink()
+        bindings.symlink_to(self.root / 'home/other.lua')
+        res = self.run_apply_step('install_antigravity', '--update', skip_prefs=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn('key binding was not applied', res.stderr)
+
+        # Bitwarden browser extension unchanged during --update -> quiet; drifted -> prints.
+        res = self.run_apply_step('prepare_brave_render_sources; apply_brave_extension_step', '--update', skip_prefs=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertNotIn("Bitwarden's official extension is registered", res.stdout)
+        # Setup (non-update) still prints.
+        res = self.run_apply_step('prepare_brave_render_sources; apply_brave_extension_step', skip_prefs=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("Bitwarden's official extension is registered", res.stdout)
+
+        # Obsidian seed-obsidian.py --quiet-unchanged: prints on create, quiet when unchanged.
+        vault = self.root / 'home/Documents/Obsidian/fresh_obsidian_vault'
+        first = subprocess.run(
+            [sys.executable, str(REPO / 'scripts/seed-obsidian.py'), '--quiet-unchanged', str(vault)],
+            env=self.env, capture_output=True, text=True, timeout=15,
+        )
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertIn('Open this folder as a vault in Obsidian:', first.stdout)
+        second = subprocess.run(
+            [sys.executable, str(REPO / 'scripts/seed-obsidian.py'), '--quiet-unchanged', str(vault)],
+            env=self.env, capture_output=True, text=True, timeout=15,
+        )
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertEqual(second.stdout, '')
+        # Without --quiet-unchanged (initial setup / standalone), both lines still print.
+        setup_obs = subprocess.run(
+            [sys.executable, str(REPO / 'scripts/seed-obsidian.py'), str(vault)],
+            env=self.env, capture_output=True, text=True, timeout=15,
+        )
+        self.assertEqual(setup_obs.returncode, 0, setup_obs.stderr)
+        self.assertIn('Existing Obsidian settings preserved.', setup_obs.stdout)
+        self.assertIn('Open this folder as a vault in Obsidian:', setup_obs.stdout)
+
+        # keyd unchanged during --update -> quiet; drifted config -> prints.
+        keyd_step = (
+            'keyd_changed=0; command -v keyd >/dev/null || keyd_changed=1; install_package keyd; '
+            'if [[ $updating -eq 0 ]] || ! keyd_current; then keyd_changed=1; fi; '
+            'if [[ $updating -eq 0 || $keyd_changed -eq 1 ]]; then '
+            'echo "keyd is running. A tap of Caps Lock is Escape. Holding it is Control."; fi'
+        )
+        res = self.run_apply_step(keyd_step, '--update', skip_prefs=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertNotIn('keyd is running.', res.stdout)
+        self.config.write_text('drifted\n')
+        res = self.run_apply_step(keyd_step, '--update', skip_prefs=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn('keyd is running.', res.stdout)
 
     def test_missing_remmina_after_pkg_add_fails_setup(self):
         self.env['FIXTURE_REMMINA_SKIP_BIN'] = '1'

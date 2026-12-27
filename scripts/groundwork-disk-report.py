@@ -22,6 +22,7 @@ from pathlib import Path
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 
@@ -64,15 +65,40 @@ def tree_size(path):
     return total
 
 
+def _kill_process_group(pid):
+    """Freeze then force-kill a subprocess's entire process group."""
+    for sig in (signal.SIGSTOP, signal.SIGKILL):
+        try:
+            os.killpg(pid, sig)
+        except (ProcessLookupError, PermissionError, OSError):
+            pass
+
+
 def run(argv):
     """Stdout of a read-only command, or None when it is missing or fails."""
     if shutil.which(argv[0]) is None:
         return None
     try:
-        done = subprocess.run(argv, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
-    except (OSError, subprocess.TimeoutExpired):
+        process = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                   text=True, stdin=subprocess.DEVNULL, start_new_session=True)
+    except OSError:
         return None
-    return done.stdout if done.returncode == 0 else None
+    try:
+        stdout, _ = process.communicate(timeout=60)
+    except BaseException as error:
+        _kill_process_group(process.pid)
+        try:
+            process.kill()
+        except OSError:
+            pass
+        try:
+            process.communicate(timeout=1)
+        except Exception:
+            pass
+        if isinstance(error, (OSError, subprocess.TimeoutExpired)):
+            return None
+        raise
+    return stdout if process.returncode == 0 else None
 
 
 def journal_bytes(text):

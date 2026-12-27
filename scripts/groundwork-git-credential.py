@@ -43,6 +43,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -137,6 +138,45 @@ def clean_git_env(environ):
     return env
 
 
+def _kill_process_group(pid):
+    """Freeze then force-kill a subprocess's entire process group."""
+    for sig in (signal.SIGSTOP, signal.SIGKILL):
+        try:
+            os.killpg(pid, sig)
+        except (ProcessLookupError, PermissionError, OSError):
+            pass
+
+
+def _run_bounded(argv, env, timeout, errors='replace'):
+    """Run argv in its own process group and reap the whole group on timeout/interrupt."""
+    process = subprocess.Popen(
+        argv,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        errors=errors,
+        start_new_session=True,
+    )
+    try:
+        stdout, stderr = process.communicate(timeout=timeout)
+    except BaseException as error:
+        _kill_process_group(process.pid)
+        try:
+            process.kill()
+        except OSError:
+            pass
+        try:
+            out, err = process.communicate(timeout=1)
+        except Exception:
+            out, err = None, None
+        if isinstance(error, subprocess.TimeoutExpired):
+            raise subprocess.TimeoutExpired(argv, timeout, output=out, stderr=err) from None
+        raise
+    return subprocess.CompletedProcess(argv, process.returncode, stdout, stderr)
+
+
 def is_managed_gitconfig(path, environ):
     """True when path is a symlink or managed by chezmoi (matches setup-github-https.sh)."""
     if path.is_symlink():
@@ -145,14 +185,7 @@ def is_managed_gitconfig(path, environ):
     if not chezmoi:
         return False
     try:
-        result = subprocess.run(
-            [chezmoi, 'source-path', str(path)],
-            env=environ,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            timeout=GH_PROBE_SECONDS,
-        )
+        result = _run_bounded([chezmoi, 'source-path', str(path)], env=environ, timeout=GH_PROBE_SECONDS)
         return result.returncode == 0
     except (OSError, subprocess.TimeoutExpired):
         return False
@@ -181,13 +214,9 @@ def global_include_values(environ):
     gpath = global_gitconfig_path(environ)
     if not gpath.is_file():
         return []
-    result = subprocess.run(
+    result = _run_bounded(
         ['git', 'config', '--file', str(gpath), '--get-all', 'include.path'],
         env=clean_git_env(environ),
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
-        errors='replace',
         timeout=GH_PROBE_SECONDS,
     )
     if result.returncode == 0:
@@ -226,13 +255,9 @@ def unset_global_include(owned, environ):
         return True
     git_env = clean_git_env(environ)
     for value in matching:
-        result = subprocess.run(
+        result = _run_bounded(
             ['git', 'config', '--file', str(gpath), '--fixed-value', '--unset-all', 'include.path', value],
             env=git_env,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            errors='replace',
             timeout=GH_PROBE_SECONDS,
         )
         if result.returncode not in (0, 5):
@@ -298,13 +323,9 @@ def read_existing_mappings(owned, environ, quiet=False):
                 file=sys.stderr,
             )
         return [], False
-    result = subprocess.run(
+    result = _run_bounded(
         ['git', 'config', '--file', str(owned), '--get-regexp', r'^ghaccount\.'],
         env=clean_git_env(environ),
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
-        errors='replace',
         timeout=GH_PROBE_SECONDS,
     )
     if result.returncode == 1 and not result.stderr.strip():
@@ -354,18 +375,17 @@ def merge_default_with_existing(existing):
     return tuple(merged)
 
 
-def find_gh(core_dir, environ):
+def find_gh(core_dir, environ, wrapper_dir=None):
     """Resolve gh using core's own lookup order (owner-credential-helper.sh gh-path)."""
     helper = Path(core_dir) / 'owner-credential-helper.sh'
     if helper.is_file():
+        cmd = ['bash', str(helper), 'gh-path']
+        if wrapper_dir is not None:
+            cmd.extend(['--after-dir', str(wrapper_dir)])
         try:
-            result = subprocess.run(
-                ['bash', str(helper), 'gh-path'],
+            result = _run_bounded(
+                cmd,
                 env=environ,
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
-                errors='replace',
                 timeout=GH_PROBE_SECONDS,
             )
             if result.returncode == 0:
@@ -393,13 +413,9 @@ def account_has_gh_token(gh_path, account, environ):
     probe_env = dict(environ)
     probe_env['GH_PROMPT_DISABLED'] = '1'
     try:
-        result = subprocess.run(
+        result = _run_bounded(
             [gh_path, 'auth', 'token', '-h', 'github.com', '-u', account],
             env=probe_env,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            errors='replace',
             timeout=GH_PROBE_SECONDS,
         )
     except (OSError, subprocess.TimeoutExpired):
@@ -487,7 +503,7 @@ def apply(environ, owner_map=None, core_dir=None, wrapper_dir=None):
             return 1
         resolved_map = merge_default_with_existing(existing)
 
-    gh_path = find_gh(core_path, environ)
+    gh_path = find_gh(core_path, environ, wrapper_dir=wrapper_path_dir)
     if not gh_path:
         print(
             'GitHub HTTPS credentials: gh is not installed; skipping owner-routed credential setup.',
@@ -584,15 +600,7 @@ def apply(environ, owner_map=None, core_dir=None, wrapper_dir=None):
             unset_global_include(owned, environ)
 
     try:
-        result = subprocess.run(
-            cmd,
-            env=environ,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            errors='replace',
-            timeout=SETUP_TIMEOUT_SECONDS,
-        )
+        result = _run_bounded(cmd, env=environ, timeout=SETUP_TIMEOUT_SECONDS)
     except OSError as error:
         print(f'GitHub HTTPS credentials: setup-github-https.sh could not run ({error}).', file=sys.stderr)
         return 1
@@ -683,7 +691,7 @@ def report(environ, core_dir=None, wrapper_dir=None):
     core_path = Path(core_dir) if core_dir is not None else default_core_dir()
     wrapper_path_dir = Path(wrapper_dir) if wrapper_dir is not None else default_wrapper_dir(environ)
     owned = owned_file(environ)
-    gh_path = find_gh(core_path, environ)
+    gh_path = find_gh(core_path, environ, wrapper_dir=wrapper_path_dir)
 
     if not (owned.exists() or owned.is_symlink()):
         if not gh_path:
@@ -724,15 +732,7 @@ def report(environ, core_dir=None, wrapper_dir=None):
         cmd.extend(['--root', str(root)])
 
     try:
-        result = subprocess.run(
-            cmd,
-            env=environ,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            errors='replace',
-            timeout=DOCTOR_TIMEOUT_SECONDS,
-        )
+        result = _run_bounded(cmd, env=environ, timeout=DOCTOR_TIMEOUT_SECONDS)
     except (OSError, subprocess.TimeoutExpired) as error:
         return ([f'check-github-https.sh could not run: {error}'], '')
 
