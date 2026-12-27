@@ -370,7 +370,7 @@ class UpdateStageTest(unittest.TestCase):
         finish = source[source.index('def finish_update('):source.index('def valid_handoff(')]
         receipt = finish.index('atomic_write(STATE /')
         tidy = finish.index('run_disk_tidy(source)')
-        reports = finish.index('run_reports(source)')
+        reports = finish.index('run_reports(source')
         self.assertLess(receipt, tidy)
         self.assertLess(tidy, reports)
         self.assertIn("if scope == 'all':", finish[receipt:tidy])
