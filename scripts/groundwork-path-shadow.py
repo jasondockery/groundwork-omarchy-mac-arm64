@@ -30,6 +30,7 @@ and nothing at all when there is none. update-all runs it that way.
 The exit status is 0 unless --strict is given and a command is shadowed.
 """
 import argparse
+from contextlib import contextmanager
 import glob
 import json
 import os
@@ -67,6 +68,28 @@ BRIEF_STATUSES = ('shadowed', 'unknown')
 RUN_TIMEOUT = 10
 
 
+@contextmanager
+def _trap_termination_signals():
+    """Turn SIGTERM/SIGHUP into KeyboardInterrupt while isolating a child PGID."""
+    def cancelled(signum, _frame):
+        raise KeyboardInterrupt(signum)
+    previous = {}
+    try:
+        for signum in (signal.SIGTERM, signal.SIGHUP):
+            if signal.getsignal(signum) is signal.SIG_DFL:
+                previous[signum] = signal.signal(signum, cancelled)
+    except ValueError:
+        pass
+    try:
+        yield
+    finally:
+        for signum, handler in previous.items():
+            try:
+                signal.signal(signum, handler)
+            except ValueError:
+                pass
+
+
 def _kill_process_group(pid):
     """Freeze then force-kill a subprocess's entire process group."""
     for sig in (signal.SIGSTOP, signal.SIGKILL):
@@ -78,28 +101,29 @@ def _kill_process_group(pid):
 
 def run(argv, environ, cwd):
     """Return (returncode, stdout). A missing or slow command returns (None, '')."""
-    try:
-        process = subprocess.Popen(argv, env=environ, cwd=cwd, stdin=subprocess.DEVNULL,
-                                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                   text=True, start_new_session=True)
-    except OSError:
-        return None, ''
-    try:
-        stdout, _ = process.communicate(timeout=RUN_TIMEOUT)
-    except BaseException as error:
-        _kill_process_group(process.pid)
+    with _trap_termination_signals():
         try:
-            process.kill()
+            process = subprocess.Popen(argv, env=environ, cwd=cwd, stdin=subprocess.DEVNULL,
+                                       stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                       text=True, start_new_session=True)
         except OSError:
-            pass
-        try:
-            process.communicate(timeout=1)
-        except Exception:
-            pass
-        if isinstance(error, (OSError, subprocess.SubprocessError)):
             return None, ''
-        raise
-    return process.returncode, stdout
+        try:
+            stdout, _ = process.communicate(timeout=RUN_TIMEOUT)
+        except BaseException as error:
+            _kill_process_group(process.pid)
+            try:
+                process.kill()
+            except OSError:
+                pass
+            try:
+                process.communicate(timeout=1)
+            except Exception:
+                pass
+            if isinstance(error, (OSError, subprocess.SubprocessError)):
+                return None, ''
+            raise
+        return process.returncode, stdout
 
 
 def path_dirs(environ):
@@ -414,4 +438,12 @@ def main(argv=None, environ=None, system_root='/'):
 
 
 if __name__ == '__main__':
-    sys.exit(main())
+    def _cancelled(signum, _frame):
+        raise KeyboardInterrupt(signum)
+    for _name in ('SIGINT', 'SIGTERM', 'SIGHUP'):
+        signal.signal(getattr(signal, _name), _cancelled)
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt as error:
+        signum = error.args[0] if error.args and isinstance(error.args[0], int) else signal.SIGINT
+        sys.exit(128 + signum)

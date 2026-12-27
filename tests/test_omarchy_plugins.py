@@ -2360,5 +2360,85 @@ class FetchTests(unittest.TestCase):
         self.assertEqual(document['plugins'][0]['id'], 'example.widget')
 
 
+class BoundedSubprocessTests(unittest.TestCase):
+    def test_interactive_child_sigint_raises_keyboard_interrupt_instead_of_swallowing(self):
+        import signal
+        with self.assertRaises(KeyboardInterrupt) as caught:
+            plugins._run_bounded(
+                [sys.executable, '-c', 'import os, signal; os.kill(os.getpid(), signal.SIGINT)'],
+                timeout=10, capture=False, keep_session=True,
+            )
+        self.assertEqual(caught.exception.args[0], signal.SIGINT)
+        with self.assertRaises(KeyboardInterrupt) as caught_130:
+            plugins._run_bounded(
+                [sys.executable, '-c', 'import sys; sys.exit(130)'],
+                timeout=10, capture=False, keep_session=True,
+            )
+        self.assertEqual(caught_130.exception.args[0], signal.SIGINT)
+
+    def test_interactive_child_refuses_background_tty_without_foreground_handoff(self):
+        r_fd, w_fd = os.pipe()
+        self.addCleanup(lambda: os.close(w_fd))
+        with patch.object(plugins.os, 'open', return_value=r_fd), \
+             patch.object(plugins.os, 'tcgetpgrp', return_value=os.getpgrp() + 999999):
+            with self.assertRaisesRegex(OSError, 'foreground of your terminal'):
+                plugins._run_bounded(
+                    [sys.executable, '-c', 'pass'],
+                    timeout=10, capture=False, keep_session=True,
+                )
+
+    def test_sigterm_to_script_reaps_isolated_child_process_group(self):
+        import signal
+        with tempfile.TemporaryDirectory(prefix='omarchy-plugins-sigterm-') as tmp:
+            pid_file = Path(tmp) / 'grandchild.pid'
+            ready = Path(tmp) / 'ready'
+            driver = Path(tmp) / 'driver.py'
+            driver.write_text(
+                'import importlib.util, signal, sys\n'
+                'def cancelled(signum, _frame):\n'
+                '    raise KeyboardInterrupt(signum)\n'
+                'for name in ("SIGINT", "SIGTERM", "SIGHUP"):\n'
+                '    signal.signal(getattr(signal, name), cancelled)\n'
+                f'spec = importlib.util.spec_from_file_location("p", {str(SCRIPT)!r})\n'
+                'p = importlib.util.module_from_spec(spec)\n'
+                'spec.loader.exec_module(p)\n'
+                'child = (\n'
+                '    "import signal, subprocess, sys, time\\n"\n'
+                '    "signal.signal(signal.SIGTERM, signal.SIG_IGN)\\n"\n'
+                '    "g = subprocess.Popen([sys.executable, \\"-c\\", '
+                '\\"import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(30)\\"])\\n"\n'
+                f'    "open({str(pid_file)!r}, \\"w\\").write(str(g.pid))\\n"\n'
+                f'    "open({str(ready)!r}, \\"w\\").write(\\"ok\\")\\n"\n'
+                '    "time.sleep(30)\\n"\n'
+                ')\n'
+                'try:\n'
+                '    p._run_bounded([sys.executable, "-c", child], timeout=30)\n'
+                'except KeyboardInterrupt as err:\n'
+                '    sys.exit(128 + err.args[0])\n'
+            )
+            with subprocess.Popen([sys.executable, str(driver)], stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline and not ready.exists():
+                    time.sleep(0.05)
+                self.assertTrue(ready.exists(), 'isolated grandchild did not start')
+                grand_pid = int(pid_file.read_text().strip())
+                self.addCleanup(lambda: os.kill(grand_pid, signal.SIGKILL) if _pid_alive(grand_pid) else None)
+                proc.terminate()
+                proc.wait(timeout=5)
+                self.assertEqual(proc.returncode, 128 + signal.SIGTERM)
+            deadline = time.monotonic() + 2
+            while time.monotonic() < deadline and _pid_alive(grand_pid):
+                time.sleep(0.05)
+            self.assertFalse(_pid_alive(grand_pid), 'isolated grandchild survived SIGTERM')
+
+
+def _pid_alive(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+
+
 if __name__ == '__main__':
     unittest.main()

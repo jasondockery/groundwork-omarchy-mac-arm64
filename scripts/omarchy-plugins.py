@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Apply the shared Omarchy shell-plugin list. This file names no plugin ids."""
+from contextlib import contextmanager
 import http.client
 import json
 import os
@@ -686,6 +687,31 @@ def save_json(path, value):
     atomic_write(path, text)
 
 
+STOP_SIGNALS = {signal.SIGINT, signal.SIGTERM, signal.SIGHUP}
+
+
+@contextmanager
+def _trap_termination_signals():
+    """Turn SIGTERM/SIGHUP into KeyboardInterrupt while isolating a child PGID."""
+    def cancelled(signum, _frame):
+        raise KeyboardInterrupt(signum)
+    previous = {}
+    try:
+        for signum in (signal.SIGTERM, signal.SIGHUP):
+            if signal.getsignal(signum) is signal.SIG_DFL:
+                previous[signum] = signal.signal(signum, cancelled)
+    except ValueError:
+        pass
+    try:
+        yield
+    finally:
+        for signum, handler in previous.items():
+            try:
+                signal.signal(signum, handler)
+            except ValueError:
+                pass
+
+
 def _kill_process_group(pid):
     """Freeze then force-kill a subprocess's entire process group."""
     for sig in (signal.SIGSTOP, signal.SIGKILL):
@@ -709,57 +735,75 @@ def _run_bounded(argv, timeout, capture=True, env=None, keep_session=False):
     """Run argv in its own process group and reap the whole group on timeout/interrupt."""
     terminal = None
     original_group = None
-    if keep_session and not capture and os.isatty(0) and os.isatty(1):
+    if keep_session and not capture:
         try:
             terminal = os.open('/dev/tty', os.O_RDWR | os.O_CLOEXEC)
-            original_group = os.tcgetpgrp(terminal)
-            if original_group != os.getpgrp():
+        except OSError:
+            terminal = None
+        if terminal is not None:
+            try:
+                original_group = os.tcgetpgrp(terminal)
+            except OSError:
                 os.close(terminal)
                 terminal = None
                 original_group = None
-        except OSError:
-            if terminal is not None:
-                os.close(terminal)
-            terminal = None
-            original_group = None
+            else:
+                if original_group != os.getpgrp():
+                    os.close(terminal)
+                    raise OSError('Run in the foreground of your terminal so interactive plugin setup can use it.')
     group_opts = {'process_group': 0} if keep_session else {'start_new_session': True}
     process = None
-    try:
-        process = subprocess.Popen(
-            argv,
-            stdout=subprocess.PIPE if capture else None,
-            stderr=subprocess.PIPE if capture else None,
-            text=True,
-            env=env,
-            **group_opts,
-        )
-        if terminal is not None:
-            _foreground(terminal, process.pid)
-            try:
-                os.killpg(process.pid, signal.SIGCONT)
-            except OSError:
-                pass
+    with _trap_termination_signals():
         try:
-            stdout, stderr = process.communicate(timeout=timeout)
-        except BaseException as error:
-            _kill_process_group(process.pid)
+            process = subprocess.Popen(
+                argv,
+                stdout=subprocess.PIPE if capture else None,
+                stderr=subprocess.PIPE if capture else None,
+                text=True,
+                env=env,
+                **group_opts,
+            )
+            if terminal is not None:
+                _foreground(terminal, process.pid)
+                try:
+                    os.killpg(process.pid, signal.SIGCONT)
+                except OSError:
+                    pass
             try:
-                process.kill()
-            except OSError:
-                pass
-            try:
-                out, err = process.communicate(timeout=1)
-            except Exception:
-                out, err = None, None
-            if isinstance(error, subprocess.TimeoutExpired):
-                raise subprocess.TimeoutExpired(argv, timeout, output=out, stderr=err) from None
-            raise
-        return subprocess.CompletedProcess(argv, process.returncode, stdout, stderr)
-    finally:
-        if terminal is not None:
-            if original_group is not None:
-                _foreground(terminal, original_group)
-            os.close(terminal)
+                stdout, stderr = process.communicate(timeout=timeout)
+            except BaseException as error:
+                held = signal.pthread_sigmask(signal.SIG_BLOCK, STOP_SIGNALS)
+                try:
+                    _kill_process_group(process.pid)
+                    try:
+                        process.kill()
+                    except OSError:
+                        pass
+                    try:
+                        out, err = process.communicate(timeout=1)
+                    except Exception:
+                        out, err = None, None
+                finally:
+                    signal.pthread_sigmask(signal.SIG_SETMASK, held)
+                if isinstance(error, subprocess.TimeoutExpired):
+                    raise subprocess.TimeoutExpired(argv, timeout, output=out, stderr=err) from None
+                raise
+            if not capture and process.returncode in (
+                -signal.SIGINT, -signal.SIGTERM, -signal.SIGHUP, 130, 143, 129
+            ):
+                raise KeyboardInterrupt(
+                    abs(process.returncode) if process.returncode < 0 else process.returncode - 128
+                )
+            return subprocess.CompletedProcess(argv, process.returncode, stdout, stderr)
+        finally:
+            if terminal is not None:
+                held = signal.pthread_sigmask(signal.SIG_BLOCK, STOP_SIGNALS)
+                try:
+                    if original_group is not None:
+                        _foreground(terminal, original_group)
+                    os.close(terminal)
+                finally:
+                    signal.pthread_sigmask(signal.SIG_SETMASK, held)
 
 
 def machine_arch():
@@ -1840,16 +1884,22 @@ def main(argv):
         apply_plugins(updating)
     except Exception as error:
         warn(f'Omarchy plugins could not be applied: {flat(error)}.')
-    finally:
-        try:
-            warn_trackpad()
-        except Exception as error:
-            warn(f'Omarchy trackpad check failed: {flat(error)}.')
+    try:
+        warn_trackpad()
+    except Exception as error:
+        warn(f'Omarchy trackpad check failed: {flat(error)}.')
     return 0
 
 
 if __name__ == '__main__':
+    def _cancelled(signum, _frame):
+        raise KeyboardInterrupt(signum)
+    for _name in ('SIGINT', 'SIGTERM', 'SIGHUP'):
+        signal.signal(getattr(signal, _name), _cancelled)
     try:
         sys.exit(main(sys.argv[1:]))
     except BrokenPipeError:
         sys.exit(0)
+    except KeyboardInterrupt as error:
+        signum = error.args[0] if error.args and isinstance(error.args[0], int) else signal.SIGINT
+        sys.exit(128 + signum)

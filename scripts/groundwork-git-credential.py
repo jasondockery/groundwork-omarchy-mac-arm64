@@ -39,6 +39,7 @@ Subcommands:
 Exit status: 0 ok/skipped cleanly, 1 failed, 2 usage.
 """
 import argparse
+from contextlib import contextmanager
 import os
 from pathlib import Path
 import re
@@ -138,6 +139,28 @@ def clean_git_env(environ):
     return env
 
 
+@contextmanager
+def _trap_termination_signals():
+    """Turn SIGTERM/SIGHUP into KeyboardInterrupt while isolating a child PGID."""
+    def cancelled(signum, _frame):
+        raise KeyboardInterrupt(signum)
+    previous = {}
+    try:
+        for signum in (signal.SIGTERM, signal.SIGHUP):
+            if signal.getsignal(signum) is signal.SIG_DFL:
+                previous[signum] = signal.signal(signum, cancelled)
+    except ValueError:
+        pass
+    try:
+        yield
+    finally:
+        for signum, handler in previous.items():
+            try:
+                signal.signal(signum, handler)
+            except ValueError:
+                pass
+
+
 def _kill_process_group(pid):
     """Freeze then force-kill a subprocess's entire process group."""
     for sig in (signal.SIGSTOP, signal.SIGKILL):
@@ -149,32 +172,50 @@ def _kill_process_group(pid):
 
 def _run_bounded(argv, env, timeout, errors='replace'):
     """Run argv in its own process group and reap the whole group on timeout/interrupt."""
-    process = subprocess.Popen(
-        argv,
-        env=env,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        errors=errors,
-        start_new_session=True,
-    )
-    try:
-        stdout, stderr = process.communicate(timeout=timeout)
-    except BaseException as error:
-        _kill_process_group(process.pid)
+    with _trap_termination_signals():
+        process = subprocess.Popen(
+            argv,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            errors=errors,
+            start_new_session=True,
+        )
         try:
-            process.kill()
-        except OSError:
-            pass
-        try:
-            out, err = process.communicate(timeout=1)
-        except Exception:
+            stdout, stderr = process.communicate(timeout=timeout)
+        except BaseException as error:
             out, err = None, None
-        if isinstance(error, subprocess.TimeoutExpired):
-            raise subprocess.TimeoutExpired(argv, timeout, output=out, stderr=err) from None
-        raise
-    return subprocess.CompletedProcess(argv, process.returncode, stdout, stderr)
+            # Brief SIGTERM grace so setup-github-https.sh's EXIT trap can clean up its lock.
+            try:
+                os.killpg(process.pid, signal.SIGTERM)
+            except (ProcessLookupError, PermissionError, OSError):
+                pass
+            try:
+                out, err = process.communicate(timeout=1)
+            except subprocess.TimeoutExpired as partial:
+                out = partial.stdout.decode('utf-8', errors='replace') if isinstance(partial.stdout, bytes) else (partial.stdout or '')
+                err = partial.stderr.decode('utf-8', errors='replace') if isinstance(partial.stderr, bytes) else (partial.stderr or '')
+            except Exception:
+                pass
+            _kill_process_group(process.pid)
+            try:
+                process.kill()
+            except OSError:
+                pass
+            try:
+                out2, err2 = process.communicate(timeout=1)
+                out = (out or '') + (out2 or '')
+                err = (err or '') + (err2 or '')
+            except Exception:
+                pass
+            if isinstance(error, subprocess.TimeoutExpired):
+                raise subprocess.TimeoutExpired(argv, timeout, output=out, stderr=err) from None
+            if isinstance(error, KeyboardInterrupt):
+                error.captured_output = (out or '', err or '')
+            raise
+        return subprocess.CompletedProcess(argv, process.returncode, stdout, stderr)
 
 
 def is_managed_gitconfig(path, environ):
@@ -610,6 +651,10 @@ def apply(environ, owner_map=None, core_dir=None, wrapper_dir=None):
         rollback(out_text, err_text)
         print(f'GitHub HTTPS credentials: setup-github-https.sh could not run ({error}).', file=sys.stderr)
         return 1
+    except KeyboardInterrupt as error:
+        out_text, err_text = getattr(error, 'captured_output', ('', ''))
+        rollback(out_text, err_text)
+        raise
 
     if result.returncode != 0:
         rollback(result.stdout or '', result.stderr or '')
@@ -797,4 +842,12 @@ def main(argv=None, environ=None):
 
 
 if __name__ == '__main__':
-    sys.exit(main())
+    def _cancelled(signum, _frame):
+        raise KeyboardInterrupt(signum)
+    for _name in ('SIGINT', 'SIGTERM', 'SIGHUP'):
+        signal.signal(getattr(signal, _name), _cancelled)
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt as error:
+        signum = error.args[0] if error.args and isinstance(error.args[0], int) else signal.SIGINT
+        sys.exit(128 + signum)

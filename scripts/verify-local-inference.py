@@ -10,6 +10,7 @@ See docs/local-inference.md.
 """
 
 import argparse
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -153,6 +154,28 @@ def assess_logs(vulkaninfo, server_log):
     }
 
 
+@contextmanager
+def _trap_termination_signals():
+    """Turn SIGTERM/SIGHUP into KeyboardInterrupt while isolating a child PGID."""
+    def cancelled(signum, _frame):
+        raise KeyboardInterrupt(signum)
+    previous = {}
+    try:
+        for signum in (signal.SIGTERM, signal.SIGHUP):
+            if signal.getsignal(signum) is signal.SIG_DFL:
+                previous[signum] = signal.signal(signum, cancelled)
+    except ValueError:
+        pass
+    try:
+        yield
+    finally:
+        for signum, handler in previous.items():
+            try:
+                signal.signal(signum, handler)
+            except ValueError:
+                pass
+
+
 def _kill_process_group(pid):
     """Freeze then force-kill a subprocess's entire process group."""
     for sig in (signal.SIGSTOP, signal.SIGKILL):
@@ -164,31 +187,32 @@ def _kill_process_group(pid):
 
 def _run_bounded(argv, timeout, env=None):
     """Run argv in its own process group and reap the whole group on timeout/interrupt."""
-    process = subprocess.Popen(
-        argv,
-        env=env,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        start_new_session=True,
-    )
-    try:
-        stdout, stderr = process.communicate(timeout=timeout)
-    except BaseException as error:
-        _kill_process_group(process.pid)
+    with _trap_termination_signals():
+        process = subprocess.Popen(
+            argv,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            start_new_session=True,
+        )
         try:
-            process.kill()
-        except OSError:
-            pass
-        try:
-            out, err = process.communicate(timeout=1)
-        except Exception:
-            out, err = None, None
-        if isinstance(error, subprocess.TimeoutExpired):
-            raise subprocess.TimeoutExpired(argv, timeout, output=out, stderr=err) from None
-        raise
-    return subprocess.CompletedProcess(argv, process.returncode, stdout, stderr)
+            stdout, stderr = process.communicate(timeout=timeout)
+        except BaseException as error:
+            _kill_process_group(process.pid)
+            try:
+                process.kill()
+            except OSError:
+                pass
+            try:
+                out, err = process.communicate(timeout=1)
+            except Exception:
+                out, err = None, None
+            if isinstance(error, subprocess.TimeoutExpired):
+                raise subprocess.TimeoutExpired(argv, timeout, output=out, stderr=err) from None
+            raise
+        return subprocess.CompletedProcess(argv, process.returncode, stdout, stderr)
 
 
 def checkout_revision():
@@ -480,7 +504,7 @@ def run_inference():
     log_path.parent.mkdir(parents=True, exist_ok=True)
     print('Starting a foreground ollama serve on 127.0.0.1:11434. The system service is not used.')
     print('OLLAMA_IGPU_ENABLE=1 OLLAMA_VULKAN=1 OLLAMA_LLM_LIBRARY=vulkan OLLAMA_NO_CLOUD=1')
-    with log_path.open('w') as log_handle:
+    with _trap_termination_signals(), log_path.open('w') as log_handle:
         process = subprocess.Popen(
             ['ollama', 'serve'],
             env=env,
@@ -613,4 +637,12 @@ def main(argv):
 
 
 if __name__ == '__main__':
-    sys.exit(main(sys.argv[1:]))
+    def _cancelled(signum, _frame):
+        raise KeyboardInterrupt(signum)
+    for _name in ('SIGINT', 'SIGTERM', 'SIGHUP'):
+        signal.signal(getattr(signal, _name), _cancelled)
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except KeyboardInterrupt as error:
+        signum = error.args[0] if error.args and isinstance(error.args[0], int) else signal.SIGINT
+        sys.exit(128 + signum)

@@ -17,6 +17,7 @@ no directory and runs no command. update-all runs it that way.
 
 Exit status: 0 always for a finished report, 2 for bad usage.
 """
+from contextlib import contextmanager
 import os
 from pathlib import Path
 import re
@@ -65,6 +66,28 @@ def tree_size(path):
     return total
 
 
+@contextmanager
+def _trap_termination_signals():
+    """Turn SIGTERM/SIGHUP into KeyboardInterrupt while isolating a child PGID."""
+    def cancelled(signum, _frame):
+        raise KeyboardInterrupt(signum)
+    previous = {}
+    try:
+        for signum in (signal.SIGTERM, signal.SIGHUP):
+            if signal.getsignal(signum) is signal.SIG_DFL:
+                previous[signum] = signal.signal(signum, cancelled)
+    except ValueError:
+        pass
+    try:
+        yield
+    finally:
+        for signum, handler in previous.items():
+            try:
+                signal.signal(signum, handler)
+            except ValueError:
+                pass
+
+
 def _kill_process_group(pid):
     """Freeze then force-kill a subprocess's entire process group."""
     for sig in (signal.SIGSTOP, signal.SIGKILL):
@@ -78,27 +101,28 @@ def run(argv):
     """Stdout of a read-only command, or None when it is missing or fails."""
     if shutil.which(argv[0]) is None:
         return None
-    try:
-        process = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                   text=True, stdin=subprocess.DEVNULL, start_new_session=True)
-    except OSError:
-        return None
-    try:
-        stdout, _ = process.communicate(timeout=60)
-    except BaseException as error:
-        _kill_process_group(process.pid)
+    with _trap_termination_signals():
         try:
-            process.kill()
+            process = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                       text=True, stdin=subprocess.DEVNULL, start_new_session=True)
         except OSError:
-            pass
-        try:
-            process.communicate(timeout=1)
-        except Exception:
-            pass
-        if isinstance(error, (OSError, subprocess.TimeoutExpired)):
             return None
-        raise
-    return stdout if process.returncode == 0 else None
+        try:
+            stdout, _ = process.communicate(timeout=60)
+        except BaseException as error:
+            _kill_process_group(process.pid)
+            try:
+                process.kill()
+            except OSError:
+                pass
+            try:
+                process.communicate(timeout=1)
+            except Exception:
+                pass
+            if isinstance(error, (OSError, subprocess.TimeoutExpired)):
+                return None
+            raise
+        return stdout if process.returncode == 0 else None
 
 
 def journal_bytes(text):
@@ -183,4 +207,12 @@ def main(argv):
 
 
 if __name__ == '__main__':
-    sys.exit(main(sys.argv[1:]))
+    def _cancelled(signum, _frame):
+        raise KeyboardInterrupt(signum)
+    for _name in ('SIGINT', 'SIGTERM', 'SIGHUP'):
+        signal.signal(getattr(signal, _name), _cancelled)
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except KeyboardInterrupt as error:
+        signum = error.args[0] if error.args and isinstance(error.args[0], int) else signal.SIGINT
+        sys.exit(128 + signum)

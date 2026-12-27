@@ -783,6 +783,73 @@ class GitCredentialTests(unittest.TestCase):
         self.assertIn('def git_credential_report(', doctor_text)
         self.assertIn('groundwork-git-credential.py', doctor_text)
 
+    def test_sigterm_during_setup_reaps_isolated_grandchild_and_rolls_back(self):
+        import signal
+        import time
+
+        gh_path = self.bin / 'gh'
+        write_fake_gh(gh_path, ['jasondockery'])
+        # Fake core directory whose setup-github-https.sh writes a partial owned file,
+        # spawns a SIGTERM-ignoring grandchild, and sleeps.
+        fake_core = self.root / 'fake-core'
+        fake_core.mkdir()
+        shutil.copy2(REPO / 'core/git-credential/owner-credential-helper.sh', fake_core / 'owner-credential-helper.sh')
+        pid_file = self.root / 'gc-grandchild.pid'
+        ready = self.root / 'gc-ready'
+        owned = self.home / '.config/groundwork/github-https.gitconfig'
+        fake_setup = fake_core / 'setup-github-https.sh'
+        lock = Path(f'{owned}.lock')
+        fake_setup.write_text(
+            '#!/usr/bin/env bash\n'
+            f'mkdir -p "{owned.parent}"\n'
+            f': > "{lock}"\n'
+            f'trap \'rm -f "{lock}"\' EXIT\n'
+            'trap "exit 143" TERM\n'
+            f'printf "# partial\\n" > "{owned}"\n'
+            f'printf "setup-github-https: wrote %s\\n" "{owned}"\n'
+            f'"{sys.executable}" -c "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(30)" &\n'
+            f'printf "%s" "$!" > "{pid_file}"\n'
+            f'printf "ok" > "{ready}"\n'
+            'sleep 30 &\n'
+            'wait $!\n',
+            encoding='utf-8',
+        )
+        fake_setup.chmod(0o755)
+
+        with subprocess.Popen(
+            [sys.executable, str(REPO / 'scripts/groundwork-git-credential.py'), 'apply',
+             '--core-dir', str(fake_core), '--wrapper-dir', str(self.wrapper_dir)],
+            env=self.env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        ) as proc:
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline and not ready.exists():
+                time.sleep(0.05)
+            self.assertTrue(ready.exists(), 'fake setup did not start')
+            grand_pid = int(pid_file.read_text().strip())
+
+            def cleanup_grand():
+                try:
+                    os.kill(grand_pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+
+            self.addCleanup(cleanup_grand)
+            proc.terminate()
+            proc.wait(timeout=5)
+            self.assertEqual(proc.returncode, 128 + signal.SIGTERM)
+        # Grandchild was killed via -pgid teardown, lock was released, and partial owned file was rolled back.
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            try:
+                os.kill(grand_pid, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.05)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(grand_pid, 0)
+        self.assertFalse(lock.exists(), 'github-https.gitconfig.lock was left behind on SIGTERM')
+        self.assertFalse(owned.exists(), 'partial github-https.gitconfig was not rolled back on SIGTERM')
+
 
 if __name__ == '__main__':
     unittest.main()
