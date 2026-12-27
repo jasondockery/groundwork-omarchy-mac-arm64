@@ -41,20 +41,24 @@ REPO = Path(__file__).resolve().parents[1]
 SHARDS = 8
 DIGEST_RE = re.compile(r'^[0-9a-f]{64}$')
 
-# Mean seconds per test, by test module, from hosted run 51745731410
-# (de03390f, ubuntu-26.04, 1053 of 1060 tests timed, 1647 s of test time).
+# Mean seconds per test, by test module: non-installer modules from hosted run
+# 51949414982 (0a29f46f, ubuntu-26.04), and the four slimmed installer modules
+# adjusted after moving branch cases to direct sourced-step tests (#132).
 # Re-measure from a hosted run's per-test log timestamps when shards drift apart.
 WEIGHTS = {
-    'test_t3_install': 6.72,
-    'test_brave': 6.38,
-    'test_migration_offer': 4.76,
-    'test_install_keyd': 4.64,
-    'test_syncthing': 0.44,
-    'test_omarchy_plugins': 0.30,
-    'test_update': 0.21,
-    'test_commit_guard': 0.17,
-    'test_doctor': 0.09,
-    'test_omarchy_feed_watch': 0.08,
+    'test_install_keyd': 3.20,
+    'test_t3_install': 2.50,
+    'test_brave': 2.00,
+    'test_migration_offer': 1.80,
+    'test_disk_tidy': 0.53,
+    'test_syncthing': 0.51,
+    'test_omarchy_plugins': 0.32,
+    'test_git_credential': 0.27,
+    'test_update': 0.20,
+    'test_commit_guard': 0.13,
+    'test_doctor': 0.12,
+    'test_omarchy_feed_watch': 0.09,
+    'test_tmp_on_disk': 0.08,
 }
 DEFAULT_WEIGHT = 0.05
 

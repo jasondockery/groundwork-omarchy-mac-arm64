@@ -46,8 +46,36 @@ sys.exit(2)
 
 class T3InstallTests(unittest.TestCase):
     calls = base.InstallKeydTests.calls
+    run_apply_step = base.InstallKeydTests.run_apply_step
     run_in_terminal = offers.MigrationOfferTests.run_in_terminal
+    run_apply_step_in_terminal = offers.MigrationOfferTests.run_apply_step_in_terminal
     saved = offers.MigrationOfferTests.saved
+
+    T3_STEP = '''
+apply_t3_step
+echo "__t3_setup_continued__"
+register_choices
+saved_declines=$declined_migrations
+apply_t3_migration_step
+save_declined_migrations
+if [[ $migrate_requested -eq 1 && $migration_offered -eq 0 ]]; then
+  echo "No app has a migration this layer can run. Nothing was migrated."
+fi
+if [[ $migration_failed -eq 1 ]]; then
+  echo "A migration to Omarchy's installer did not finish. The rest of setup was applied and saved. Fix the error above, then rerun." >&2
+  exit 1
+fi
+if [[ -n $t3_problem ]]; then
+  echo "$t3_problem" >&2
+  exit 1
+fi
+'''
+
+    def run_t3_step(self, *args, success=True):
+        return self.run_apply_step(self.T3_STEP, *args, success=success)
+
+    def run_t3_step_in_terminal(self, answers, *args, success=True):
+        return self.run_apply_step_in_terminal(answers, self.T3_STEP, *args, success=success)
 
     def setUp(self):
         base.InstallKeydTests.setUp(self)
@@ -162,44 +190,44 @@ class T3InstallTests(unittest.TestCase):
 
     def test_installer_without_the_app_stops(self):
         self.env['FIXTURE_T3_INSTALL_SKIP_APP'] = '1'
-        result = self.run_install(success=False)
+        result = self.run_t3_step(success=False)
         self.assertIn(f'{self.appimage} is missing', result.stderr)
-        self.assertFalse(any(call[0] == 'stow' for call in self.calls()))
+        self.assertNotIn('__t3_setup_continued__', result.stdout)
 
     def test_missing_omarchy_installer_asks_for_an_omarchy_update(self):
         (self.bin / 'omarchy-install-ai-t3-code').unlink()
-        result = self.run_install(success=False)
+        result = self.run_t3_step(success=False)
         self.assertIn('omarchy-install-ai-t3-code is missing', result.stderr)
         self.assertIn('Update Omarchy', result.stderr)
 
     def test_the_apps_t3_is_checked_once_it_exists(self):
         self.seed_app_cli()
-        self.run_install()
+        self.run_t3_step()
         self.reset_calls()
         other = self.bin / 't3'
         other.write_text('#!/bin/sh\necho t3 v0.0.0\n')
         other.chmod(0o755)
         self.env['PATH'] = f'{self.bin}:{self.home}/.local/bin'
         (self.home / '.bashrc').write_text(f'export PATH="{self.bin}:$PATH"\n')
-        result = self.run_install(success=False)
+        result = self.run_t3_step(success=False)
         self.assertIn('T3 command shadowing', result.stderr)
         # The PATH-shadow report names the file that put the other t3 first.
         self.assertIn(f'shadowed  t3         wins: {other}', result.stderr)
         self.assertIn('prepends PATH at ~/.bashrc:1', result.stderr)
-        self.assertFalse(any(call[0] in ('stow', 'hyprctl') for call in self.calls()))
+        self.assertNotIn('__t3_setup_continued__', result.stdout)
         self.assertTrue(other.is_file())
 
     def test_a_t3_that_does_not_report_a_version_stops(self):
         self.seed_app_cli()
         self.app_cli.write_text('#!/bin/sh\nexit 1\n')
-        result = self.run_install(success=False)
+        result = self.run_t3_step(success=False)
         self.assertIn('did not report a version', result.stderr)
 
     def test_a_t3_of_the_users_own_is_left_alone(self):
         self.link.parent.mkdir(parents=True)
         self.link.write_text('#!/bin/sh\necho mine\n')
         self.link.chmod(0o755)
-        result = self.run_install()
+        result = self.run_t3_step()
         self.assertEqual(self.installer_calls(), [INSTALLER])
         self.assertEqual(self.link.read_text(), '#!/bin/sh\necho mine\n')
         self.assertIn('is not T3 Code\'s t3', result.stdout)
@@ -208,7 +236,7 @@ class T3InstallTests(unittest.TestCase):
 
     def test_large_pages_check_the_new_install_and_keep_a_copy(self):
         self.large_pages()
-        result = self.run_install()
+        result = self.run_t3_step()
         self.assertIn(f'T3 Code {VERSION} passed; kept a copy for rollback.', result.stdout)
         self.assertEqual(json.loads((self.state / 't3/last-good.json').read_text())['version'], VERSION)
         self.assertEqual((self.state / 't3/T3-Code.AppImage').read_bytes(), self.appimage.read_bytes())
@@ -232,17 +260,17 @@ class T3InstallTests(unittest.TestCase):
         # step that runs it failed. The build must still be checked and rejected.
         self.large_pages(crash=True)
         self.env['FIXTURE_T3_FAIL_AFTER_APP'] = '1'
-        result = self.run_install(success=False)
+        result = self.run_t3_step(success=False)
         self.assertIn(f'omarchy-install-ai-t3-code failed (exit 1) after it put {self.appimage} in place', result.stderr)
         self.assertNotIn('T3 Code was not installed', result.stderr)
         self.assertIn(f'T3 Code {VERSION} fails on 16 KiB pages', result.stdout)
         self.assertIn('T3 Code did not pass its check on this kernel', result.stderr)
-        self.assertTrue(any(call[0] == 'stow' for call in self.calls()))
+        self.assertIn('__t3_setup_continued__', result.stdout)
         self.assertEqual(json.loads((self.state / 't3-rejected.json').read_text())['16384'], [VERSION])
         self.assertFalse((self.state / 't3/last-good.json').exists())
         # The rerun does not reinstall, and checks and rejects the same build again.
         self.reset_calls()
-        result = self.run_install(success=False)
+        result = self.run_t3_step(success=False)
         self.assertEqual(self.installer_calls(), [])
         self.assertIn(f'T3 Code {VERSION} fails on 16 KiB pages', result.stdout)
         self.assertIn('The installed T3 Code did not pass its check on this kernel', result.stderr)
@@ -251,49 +279,49 @@ class T3InstallTests(unittest.TestCase):
     def test_a_failed_installer_whose_build_passes_is_reported_as_unfinished(self):
         self.large_pages()
         self.env['FIXTURE_T3_FAIL_AFTER_APP'] = '1'
-        result = self.run_install(success=False)
+        result = self.run_t3_step(success=False)
         self.assertIn(f'T3 Code {VERSION} passed; kept a copy for rollback.', result.stdout)
         self.assertIn('omarchy-install-ai-t3-code did not finish (exit 1)', result.stderr)
         self.assertTrue((self.state / 't3/last-good.json').exists())
         self.env.pop('FIXTURE_T3_FAIL_AFTER_APP')
-        result = self.run_install()
+        result = self.run_t3_step()
         self.assertEqual(self.installer_calls(), [INSTALLER])
         self.assertNotIn('Checking the installed T3 Code', result.stdout)
 
     def test_setup_checks_an_app_installed_from_omarchys_menu(self):
         self.seed_app()
         self.large_pages()
-        result = self.run_install()
+        result = self.run_t3_step()
         self.assertEqual(self.installer_calls(), [])
         self.assertIn(f'T3 Code {VERSION} passed; kept a copy for rollback.', result.stdout)
         self.reset_calls()
-        result = self.run_install()
+        result = self.run_t3_step()
         self.assertNotIn('Checking the installed T3 Code', result.stdout)
 
     def test_setup_checks_an_existing_app_beside_the_bun_cli(self):
         build, _ = self.seed_cli()
         self.seed_app()
         self.large_pages(crash=True)
-        result = self.run_install(success=False)
+        result = self.run_t3_step(success=False)
         self.assertIn(f'T3 Code {VERSION} fails on 16 KiB pages', result.stdout)
         self.assertEqual(os.readlink(self.link), str(build))
 
     def test_large_pages_without_bubblewrap_report_it_at_the_end(self):
         self.env.update(FIXTURE_PAGESIZE='16384', FIXTURE_LOAD_ALIGN='0x10000')
-        result = self.run_install(success=False)
+        result = self.run_t3_step(success=False)
         self.assertIn('bubblewrap is missing', result.stderr)
-        self.assertTrue(any(call[0] == 'stow' for call in self.calls()))
+        self.assertIn('__t3_setup_continued__', result.stdout)
 
     # The t3-cli offer (decision 0014).
 
     def test_bun_cli_is_kept_and_only_reported(self):
         build, kept = self.seed_cli()
-        result = self.run_install()
+        result = self.run_t3_step()
         self.assertEqual(self.installer_calls(), [])
         self.assertEqual(os.readlink(self.link), str(build))
         self.assertIn('(migration t3-cli)', result.stdout)
         self.assertIn('./install.sh --migrate-to-omarchy-installers', result.stdout)
-        result = self.run_update()
+        result = self.run_t3_step('--update')
         self.assertIn('(migration t3-cli)', result.stdout)
         self.assertEqual(os.readlink(self.link), str(build))
         self.assertEqual(self.installer_calls(), [])
@@ -302,12 +330,12 @@ class T3InstallTests(unittest.TestCase):
     def test_no_offer_without_omarchys_installer(self):
         self.seed_cli()
         (self.bin / 'omarchy-install-ai-t3-code').unlink()
-        result = self.run_install()
+        result = self.run_t3_step()
         self.assertNotIn('t3-cli', result.stdout)
 
     def test_migration_without_the_app_installs_it_then_moves_the_link(self):
         build, kept = self.seed_cli()
-        result = self.run_install('--migrate-to-omarchy-installers')
+        result = self.run_t3_step('--migrate-to-omarchy-installers')
         self.assertEqual(self.installer_calls(), [INSTALLER])
         self.assertEqual(os.readlink(self.link), str(self.app_cli))
         self.assertIn(f't3 now runs T3 Code\'s bundled CLI ({self.link} -> {self.app_cli}).', result.stdout)
@@ -316,7 +344,7 @@ class T3InstallTests(unittest.TestCase):
         self.assertEqual((self.state / 't3-cli-switched').read_text(), f'{build}\n')
         self.assert_kept(kept)
         self.reset_calls()
-        result = self.run_install()
+        result = self.run_t3_step()
         self.assertNotIn('t3-cli', result.stdout)
         self.assertEqual(self.installer_calls(), [])
 
@@ -325,7 +353,7 @@ class T3InstallTests(unittest.TestCase):
         self.seed_app()
         # Omarchy's installer left the bun CLI's link alone.
         self.assertEqual(os.readlink(self.link), str(build))
-        self.run_install('--migrate-to-omarchy-installers')
+        self.run_t3_step('--migrate-to-omarchy-installers')
         self.assertEqual(self.installer_calls(), [])
         self.assertEqual(os.readlink(self.link), str(self.app_cli))
         self.assert_kept(kept)
@@ -336,14 +364,14 @@ class T3InstallTests(unittest.TestCase):
             with self.subTest(exe=exe):
                 self.process(pid, exe)
                 self.reset_calls()
-                result = self.run_install('--migrate-to-omarchy-installers', success=False)
+                result = self.run_t3_step('--migrate-to-omarchy-installers', success=False)
                 self.assertIn('T3 Code is running', result.stderr)
                 self.assertIn('Nothing was changed', result.stderr)
                 self.assertEqual(os.readlink(self.link), str(build))
                 self.assertEqual(self.installer_calls(), [])
                 self.assertFalse(self.appimage.exists())
                 # The rest of setup still ran.
-                self.assertTrue(any(call[0] == 'stow' for call in self.calls()))
+                self.assertIn('__t3_setup_continued__', result.stdout)
                 self.assert_kept(kept)
                 for name in ('exe', 'cmdline'):
                     (self.root / 'proc' / str(pid) / name).unlink()
@@ -352,7 +380,7 @@ class T3InstallTests(unittest.TestCase):
     def test_a_failed_check_keeps_the_cli_link(self):
         build, kept = self.seed_cli()
         self.large_pages(crash=True)
-        result = self.run_install('--migrate-to-omarchy-installers', success=False)
+        result = self.run_t3_step('--migrate-to-omarchy-installers', success=False)
         self.assertEqual(self.installer_calls(), [INSTALLER])
         self.assertEqual(os.readlink(self.link), str(build))
         self.assertIn(f'The bun CLI link {self.link} -> {build} was kept.', result.stderr)
@@ -361,20 +389,20 @@ class T3InstallTests(unittest.TestCase):
     def test_large_pages_migration_checks_the_build_before_moving_the_link(self):
         _, kept = self.seed_cli()
         self.large_pages()
-        result = self.run_install('--migrate-to-omarchy-installers')
+        result = self.run_t3_step('--migrate-to-omarchy-installers')
         self.assertIn(f'T3 Code {VERSION} passed', result.stdout)
         self.assertEqual(os.readlink(self.link), str(self.app_cli))
         self.assert_kept(kept)
 
     def test_terminal_no_is_remembered_and_the_flag_overrides_it(self):
         build, kept = self.seed_cli()
-        output = self.run_in_terminal(['n'])
+        output = self.run_t3_step_in_terminal(['n'])
         self.assertIn('Migrate T3 Code now? [y/N]', output)
         self.assertIn('t3-cli', self.saved()['declined_migrations'])
         self.assertEqual(os.readlink(self.link), str(build))
-        output = self.run_in_terminal([])
+        output = self.run_t3_step_in_terminal([])
         self.assertIn('T3 Code stays on', output)
-        self.run_install('--migrate-to-omarchy-installers')
+        self.run_t3_step('--migrate-to-omarchy-installers')
         self.assertEqual(os.readlink(self.link), str(self.app_cli))
         self.assertNotIn('declined_migrations', self.saved())
         self.assert_kept(kept)
@@ -427,11 +455,11 @@ class T3InstallTests(unittest.TestCase):
 
     def test_update_all_switches_too(self):
         build, kept = self.seed_cli()
-        self.run_install()
+        self.run_t3_step()
         self.seed_app()
         self.seed_app_cli()
         self.seed_last_good()
-        result = self.run_update()
+        result = self.run_t3_step('--update')
         self.assertEqual(os.readlink(self.link), str(self.app_cli))
         self.assertIn('./install.sh --keep-standalone-t3', result.stdout)
         self.assert_kept(kept)
@@ -470,7 +498,7 @@ class T3InstallTests(unittest.TestCase):
         (self.bin / 'mv').write_text(f'#!/bin/sh\nfor last; do :; done\n'
                                      f'[ "$last" = {str(self.link)!r} ] && exit 1\nexec {real_mv} "$@"\n')
         (self.bin / 'mv').chmod(0o755)
-        result = self.run_install()
+        result = self.run_t3_step()
         self.assertIn(f'{self.link} could not be pointed at {self.app_cli}. It still points at {build}.', result.stderr)
         self.assertEqual(os.readlink(self.link), str(build))
         self.assertFalse((self.state / 't3-cli-switched').exists())
@@ -479,14 +507,14 @@ class T3InstallTests(unittest.TestCase):
         self.assertIn('(migration t3-cli)', result.stdout)
         (self.bin / 'mv').unlink()
         (self.bin / 'mv').symlink_to(real_mv)
-        self.run_install()
+        self.run_t3_step()
         self.assertEqual(os.readlink(self.link), str(self.app_cli))
         self.assertEqual((self.state / 't3-cli-switched').read_text(), f'{build}\n')
         self.assert_kept(kept)
 
     def test_keep_standalone_t3_refuses_a_tampered_record(self):
         build, kept = self.seed_switchable()
-        self.run_install()
+        self.run_t3_step()
         self.assertEqual(os.readlink(self.link), str(self.app_cli))
         versions = self.home / '.t3/runtime/versions'
         outside = self.home / '.t3/evil'
@@ -503,7 +531,7 @@ class T3InstallTests(unittest.TestCase):
         for target in ('/bin/sh', f'{versions}/../../evil', str(escape / 't3'), str(directory), str(not_executable)):
             with self.subTest(target=target):
                 (self.state / 't3-cli-switched').write_text(target + '\n')
-                result = self.run_install('--keep-standalone-t3', success=False)
+                result = self.run_t3_step('--keep-standalone-t3', success=False)
                 self.assertIn('is not an executable build in', result.stderr)
                 self.assertEqual(os.readlink(self.link), str(self.app_cli))
                 self.assertNotIn('declined_migrations', self.saved())
@@ -515,7 +543,7 @@ class T3InstallTests(unittest.TestCase):
         self.seed_app_cli()
         # Omarchy's installer already linked the app's CLI.
         self.assertEqual(os.readlink(self.link), str(self.app_cli))
-        result = self.run_install('--keep-standalone-t3', success=False)
+        result = self.run_t3_step('--keep-standalone-t3', success=False)
         self.assertIn('there is nothing to undo', result.stderr)
         self.assertEqual(os.readlink(self.link), str(self.app_cli))
         self.assertNotIn('declined_migrations', self.saved())
@@ -530,11 +558,11 @@ class T3InstallTests(unittest.TestCase):
 
     def test_a_hand_made_undo_is_not_switched_again(self):
         build, kept = self.seed_switchable()
-        self.run_install()
+        self.run_t3_step()
         undo = self.link.with_name('t3.undo')
         undo.symlink_to(build)
         undo.replace(self.link)
-        result = self.run_install()
+        result = self.run_t3_step()
         self.assertEqual(os.readlink(self.link), str(build))
         self.assertNotIn('Switching', result.stdout)
         self.assertIn('(migration t3-cli)', result.stdout)
@@ -548,14 +576,14 @@ class T3InstallTests(unittest.TestCase):
         elsewhere.chmod(0o755)
         self.link.unlink()
         self.link.symlink_to(elsewhere)
-        result = self.run_install()
+        result = self.run_t3_step()
         self.assertEqual(os.readlink(self.link), str(elsewhere))
         self.assertNotIn('Switching', result.stdout)
         self.assertNotIn('t3-cli', result.stdout)
         self.link.unlink()
         self.link.write_text('#!/bin/sh\necho mine\n')
         self.link.chmod(0o755)
-        result = self.run_install()
+        result = self.run_t3_step()
         self.assertFalse(self.link.is_symlink())
         self.assertNotIn('Switching', result.stdout)
         self.assert_kept(kept)
@@ -568,7 +596,7 @@ class T3InstallTests(unittest.TestCase):
         elsewhere.chmod(0o755)
         build.unlink()
         build.symlink_to(elsewhere)
-        result = self.run_install()
+        result = self.run_t3_step()
         self.assert_not_switched(build, result)
         self.assertIn('(migration t3-cli)', result.stdout)
 
@@ -576,32 +604,32 @@ class T3InstallTests(unittest.TestCase):
         build, _ = self.seed_switchable()
         (self.home / 'tbin').mkdir()
         self.env['T3CODE_INSTALL_BIN_DIR'] = str(self.home / 'tbin')
-        result = self.run_install()
+        result = self.run_t3_step()
         self.assert_not_switched(build, result)
         self.assertIn('(migration t3-cli)', result.stdout)
 
     def test_an_unchecked_app_keeps_the_offer(self):
         build, _ = self.seed_switchable()
         (self.state / 't3/last-good.json').unlink()
-        result = self.run_install()
+        result = self.run_t3_step()
         self.assert_not_switched(build, result)
         self.assertIn('(migration t3-cli)', result.stdout)
 
     def test_an_app_that_does_not_match_its_check_keeps_the_offer(self):
         build, _ = self.seed_switchable()
         self.seed_last_good(sha512=base64.b64encode(hashlib.sha512(b'another build').digest()).decode())
-        result = self.run_install()
+        result = self.run_t3_step()
         self.assert_not_switched(build, result)
         self.assertIn('(migration t3-cli)', result.stdout)
 
     def test_a_missing_or_not_executable_app_cli_keeps_the_offer(self):
         build, _ = self.seed_switchable()
         self.app_cli.chmod(0o644)
-        result = self.run_install()
+        result = self.run_t3_step()
         self.assert_not_switched(build, result)
         self.assertIn('(migration t3-cli)', result.stdout)
         self.app_cli.unlink()
-        result = self.run_install()
+        result = self.run_t3_step()
         self.assert_not_switched(build, result)
         self.assertIn('(migration t3-cli)', result.stdout)
 
@@ -610,7 +638,7 @@ class T3InstallTests(unittest.TestCase):
         for pid, exe in ((40, str(build)), (41, '/tmp/.mount_T3-CodAbCdEf/t3code')):
             with self.subTest(exe=exe):
                 self.process(pid, exe)
-                for run in (self.run_install, self.run_update):
+                for run in (self.run_t3_step, lambda: self.run_t3_step('--update')):
                     result = run()
                     self.assert_not_switched(build, result)
                     self.assertIn('T3 Code\'s t3 will move to the app\'s bundled CLI on a later run: T3 Code is running',
@@ -619,21 +647,21 @@ class T3InstallTests(unittest.TestCase):
                 for name in ('exe', 'cmdline'):
                     (self.root / 'proc' / str(pid) / name).unlink()
                 (self.root / 'proc' / str(pid)).rmdir()
-        result = self.run_install()
+        result = self.run_t3_step()
         self.assertEqual(os.readlink(self.link), str(self.app_cli))
         self.assert_kept(kept)
 
     def test_a_saved_decline_is_never_switched(self):
         build, kept = self.seed_cli()
-        self.run_in_terminal(['n'])
+        self.run_t3_step_in_terminal(['n'])
         self.assertIn('t3-cli', self.saved()['declined_migrations'])
         self.seed_app()
         self.seed_app_cli()
         self.seed_last_good()
-        result = self.run_install()
+        result = self.run_t3_step()
         self.assert_not_switched(build, result)
         self.assertIn('T3 Code stays on', result.stdout)
-        result = self.run_update()
+        result = self.run_t3_step('--update')
         self.assert_not_switched(build, result)
         self.assert_kept(kept)
 

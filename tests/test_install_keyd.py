@@ -916,6 +916,30 @@ class InstallKeydTests(unittest.TestCase):
         self.assertEqual(result.returncode == 0, success, result.stdout + result.stderr)
         return result
 
+    def run_apply_step(self, body, *args, success=True, skip_prefs=False, prepare_brave=False):
+        """Source apply-layer.sh without running the full installer and execute `body`."""
+        env = dict(self.env, GROUNDWORK_APPLY_SOURCE_ONLY='1')
+        if skip_prefs:
+            env['GROUNDWORK_APPLY_SKIP_PREFS'] = '1'
+        preamble = f'source "{REPO}/scripts/apply-layer.sh" "$@"\n'
+        if prepare_brave:
+            preamble += 'trap cleanup EXIT\nprepare_brave_render_sources\n'
+        lock_path = self.root / 'home/.local/state/groundwork/update.lock'
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        with lock_path.open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            env['GROUNDWORK_OMARCHY_LOCK_FD'] = str(lock.fileno())
+            result = subprocess.run(
+                ['bash', '-c', preamble + body + '\n', 'apply-step', *args],
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=30,
+                pass_fds=(lock.fileno(),),
+            )
+        self.assertEqual(result.returncode == 0, success, result.stdout + result.stderr)
+        return result
+
     def calls(self):
         log = self.root / 'calls.jsonl'
         return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
@@ -1502,7 +1526,7 @@ raise SystemExit(os.WEXITSTATUS(status))
     def test_missing_cursor_uses_omarchy_installer(self):
         (self.bin / 'cursor').unlink()
         (self.bin / 'omarchy-install-cursor').symlink_to(self.bin / 'stub')
-        self.run_install()
+        self.run_apply_step('install_cursor')
         self.assertIn(['omarchy-install-cursor'], self.calls())
         self.assertNotIn(['omarchy', 'pkg', 'add', 'cursor-bin'], self.calls())
         self.assertEqual(json.loads(self.cursor_argv().read_text())['password-store'], 'gnome-libsecret')
@@ -1510,14 +1534,14 @@ raise SystemExit(os.WEXITSTATUS(status))
     def test_missing_cursor_without_omarchy_installer_adds_the_package(self):
         (self.bin / 'cursor').unlink()
         self.env['FIXTURE_MATERIALIZE_ADDED'] = '1'
-        self.run_install()
+        self.run_apply_step('install_cursor')
         self.assertIn(['omarchy', 'pkg', 'add', 'cursor-bin'], self.calls())
         self.assertNotIn(['omarchy-install-cursor'], self.calls())
         self.assertEqual(json.loads(self.cursor_argv().read_text())['password-store'], 'gnome-libsecret')
 
     def test_cursor_package_without_a_command_stops(self):
         (self.bin / 'cursor').unlink()
-        result = self.run_install(success=False)
+        result = self.run_apply_step('install_cursor', success=False)
         self.assertIn(['omarchy', 'pkg', 'add', 'cursor-bin'], self.calls())
         self.assertIn('cursor-bin is still unavailable', result.stderr)
         self.assertFalse(self.cursor_argv().exists())
@@ -1527,7 +1551,7 @@ raise SystemExit(os.WEXITSTATUS(status))
         (self.bin / 'cursor').unlink()
         (self.bin / 'omarchy-install-cursor').symlink_to(self.bin / 'stub')
         self.env['FIXTURE_CURSOR_INSTALL_SKIP_BIN'] = '1'
-        result = self.run_install(success=False)
+        result = self.run_apply_step('install_cursor', success=False)
         self.assertIn('did not provide a cursor command', result.stderr)
         self.assertFalse(any(call[0] in ('stow', 'hyprctl') for call in self.calls()))
 
@@ -1536,14 +1560,14 @@ raise SystemExit(os.WEXITSTATUS(status))
         argv.parent.mkdir(parents=True)
         original = '{"password-store": "basic", "enable-crash-reporter": false}\n'
         argv.write_text(original)
-        self.run_install()
+        self.run_apply_step('install_cursor')
         self.assertEqual(argv.read_text(), original)
 
     def test_commented_cursor_argv_gains_a_password_store(self):
         argv = self.cursor_argv()
         argv.parent.mkdir(parents=True)
         argv.write_text('// Cursor keeps comments in this file.\n{\n  "disable-hardware-acceleration": true\n}\n')
-        self.run_install()
+        self.run_apply_step('install_cursor')
         saved = json.loads(self.cursor_argv().read_text())
         self.assertEqual(saved['password-store'], 'gnome-libsecret')
         self.assertTrue(saved['disable-hardware-acceleration'])
@@ -1553,14 +1577,14 @@ raise SystemExit(os.WEXITSTATUS(status))
         argv.parent.mkdir(parents=True)
         original = '// leave this comment\n{"password-store": "gnome-libsecret"}\n'
         argv.write_text(original)
-        self.run_install()
+        self.run_apply_step('install_cursor')
         self.assertEqual(argv.read_text(), original)
 
     def test_invalid_cursor_argv_stops_without_rewriting_it(self):
         argv = self.cursor_argv()
         argv.parent.mkdir(parents=True)
         argv.write_text('{ not json\n')
-        result = self.run_install(success=False)
+        result = self.run_apply_step('install_cursor', success=False)
         self.assertIn('left unchanged', result.stderr)
         self.assertEqual(argv.read_text(), '{ not json\n')
         self.assertFalse(any(call[0] in ('stow', 'hyprctl') for call in self.calls()))
@@ -1571,7 +1595,7 @@ raise SystemExit(os.WEXITSTATUS(status))
         target = self.root / 'elsewhere.json'
         target.write_text('{}\n')
         argv.symlink_to(target)
-        result = self.run_install(success=False)
+        result = self.run_apply_step('install_cursor', success=False)
         self.assertIn('not a regular file', result.stderr)
         self.assertEqual(target.read_text(), '{}\n')
 
@@ -1600,7 +1624,7 @@ raise SystemExit(os.WEXITSTATUS(status))
         (self.bin / 'omarchy-install-ai-cli').unlink()
         for name in ('claude', 'codex', 'opencode', 'grok'):
             (self.bin / name).unlink()
-        self.run_install('--without-antigravity')
+        self.run_apply_step('apply_provider_clis_step', '--without-antigravity')
         calls = self.calls()
         for pkg in ('claude-code', 'openai-codex', 'opencode', 'grok-cli'):
             self.assertIn(['omarchy', 'pkg', 'add', pkg], calls)
@@ -1650,7 +1674,7 @@ raise SystemExit(os.WEXITSTATUS(status))
         dispatcher.write_text('#!/bin/bash\nexec omarchy-agent-account-exec claude "$@"\n')
         dispatcher.chmod(0o755)
         self.env['PATH'] = str(agent_bin) + ':' + self.env['PATH']
-        self.run_install()
+        self.run_apply_step('apply_provider_clis_step')
         calls = self.calls()
         self.assertNotIn(['omarchy-install-ai-cli', 'claude'], calls)
         self.assertNotIn(['mise', 'install', 'claude'], calls)
@@ -1664,7 +1688,7 @@ raise SystemExit(os.WEXITSTATUS(status))
         dispatcher.write_text('#!/bin/bash\nexec omarchy-agent-account-exec claude "$@"\n')
         dispatcher.chmod(0o755)
         self.env['PATH'] = str(agent_bin) + ':' + self.env['PATH']
-        self.run_install()
+        self.run_apply_step('apply_provider_clis_step')
         calls = self.calls()
         self.assertIn(['omarchy-install-ai-cli', 'claude'], calls)
         self.assertNotIn(['mise', 'install', 'claude'], calls)
@@ -1681,13 +1705,13 @@ raise SystemExit(os.WEXITSTATUS(status))
 
     def test_broken_mise_shim_does_not_call_mise_install_and_continues(self):
         self.seed_missing_mise_provider()
-        result = self.run_install()
+        result = self.run_apply_step('apply_provider_clis_step; echo "__continued__"')
         calls = self.calls()
         self.assertIn(['omarchy-install-ai-cli', 'opencode'], calls)
         self.assertNotIn(['mise', 'install', 'opencode'], calls)
         self.assertNotIn(['omarchy-mise-default-tools', 'declares', 'opencode'], calls)
         self.assertIn('opencode could not be installed through Omarchy', result.stderr)
-        self.assertTrue(any(call[0] == 'stow' for call in calls))
+        self.assertIn('__continued__', result.stdout)
 
     def test_no_terminal_stops_before_any_install(self):
         self.env['FIXTURE_SUDO_CACHED'] = '0'
@@ -1777,11 +1801,7 @@ raise SystemExit(os.WEXITSTATUS(status))
 
     def apply_journal_limit_step(self):
         """Only this step of apply-layer.sh, so its sudo calls are the only ones logged."""
-        script = (REPO / 'scripts/apply-layer.sh').read_text()
-        start = script.index('journald_source=$root/journald')
-        body = script[start:script.index('apply_journald_limit\n', script.index('Capped the journal'))]
-        harness = f'root={REPO}\ntest_root={self.root}\n{body}apply_journald_limit\n'
-        return subprocess.run(['bash', '-c', harness], env=self.env, capture_output=True, text=True, timeout=30)
+        return self.run_apply_step('apply_journald_limit', skip_prefs=True)
 
     def test_setup_step_writes_the_journal_limit_once_and_restarts_journald_once(self):
         self.journal_limit().unlink()
@@ -1836,7 +1856,7 @@ raise SystemExit(os.WEXITSTATUS(status))
         fstab = self.root / 'etc/fstab'
         fstab.parent.mkdir(parents=True, exist_ok=True)
         fstab.write_text('tmpfs /tmp tmpfs size=12G 0 0\n')
-        result = self.run_install()
+        result = self.run_apply_step('apply_tmp_on_disk')
         self.assertNotIn(['sudo', 'systemctl', 'mask', 'tmp.mount'], self.calls())
         self.assertIn('/etc/fstab mounts /tmp, which would defeat masking tmp.mount', result.stderr)
         self.assertIn('  tmpfs /tmp tmpfs size=12G 0 0\n', result.stderr)
@@ -2051,7 +2071,7 @@ raise SystemExit(os.WEXITSTATUS(status))
 
     def test_blip_add_is_skipped_when_the_plugin_is_already_listed(self):
         self.prepare_blip(plugins='[{"id": "nixfred.blip", "enabled": false}]', bun=True)
-        result = self.run_install('--with-blip')
+        result = self.run_apply_step('trap cleanup EXIT; install_blip; register_choices', '--with-blip')
         self.assertIn('already installed', result.stdout)
         self.assertFalse(any(call[:3] == ['omarchy', 'plugin', 'add'] for call in self.calls()))
         self.assertFalse(any(call[:3] == ['omarchy', 'plugin', 'enable'] for call in self.calls()))
@@ -2060,7 +2080,7 @@ raise SystemExit(os.WEXITSTATUS(status))
     def test_blip_installs_only_missing_packages(self):
         self.prepare_blip(socat=False, bun=True)
         self.env['FIXTURE_MATERIALIZE_ADDED'] = '1'
-        self.run_install('--with-blip')
+        self.run_apply_step('trap cleanup EXIT; install_blip; register_choices', '--with-blip')
         calls = self.calls()
         self.assertIn(['omarchy', 'pkg', 'add', 'socat'], calls)
         for package in ('jq', 'openssh', 'libnotify', 'wl-clipboard', 'xdg-utils', 'ffmpeg', 'mpv'):
@@ -2068,7 +2088,7 @@ raise SystemExit(os.WEXITSTATUS(status))
 
     def test_blip_is_not_enabled_when_bun_fails_the_alignment_check(self):
         self.prepare_blip(align='0x100')
-        result = self.run_install('--with-blip', success=False)
+        result = self.run_apply_step('trap cleanup EXIT; install_blip; register_choices', '--with-blip', success=False)
         calls = self.calls()
         self.assertIn('oven-sh/bun#17627', result.stderr)
         self.assertIn('https://github.com/oven-sh/bun/issues/17627', result.stderr)
@@ -2088,7 +2108,7 @@ raise SystemExit(os.WEXITSTATUS(status))
     def test_blip_does_not_install_bun_when_the_release_checksum_fails(self):
         self.prepare_blip()
         self.env['FIXTURE_BUN_BAD_CHECKSUM'] = '1'
-        result = self.run_install('--with-blip', success=False)
+        result = self.run_apply_step('trap cleanup EXIT; install_blip; register_choices', '--with-blip', success=False)
         self.assertIn('Checksum mismatch', result.stderr)
         self.assertNotIn(['omarchy-install-dev-env', 'bun'], self.calls())
         self.assertNotIn(['bun', '-v'], self.calls())
@@ -2097,7 +2117,7 @@ raise SystemExit(os.WEXITSTATUS(status))
     def test_blip_refuses_an_unexpected_mise_bun_version_before_download(self):
         self.prepare_blip()
         self.env['FIXTURE_BUN_LATEST'] = '../evil'
-        result = self.run_install('--with-blip', success=False)
+        result = self.run_apply_step('trap cleanup EXIT; install_blip; register_choices', '--with-blip', success=False)
         calls = self.calls()
         self.assertIn('unexpected version', result.stderr)
         self.assertNotIn(['omarchy-install-dev-env', 'bun'], calls)
@@ -2106,7 +2126,7 @@ raise SystemExit(os.WEXITSTATUS(status))
     def test_blip_removes_bun_when_the_installed_version_was_not_checked(self):
         self.prepare_blip()
         self.env['FIXTURE_BUN_CURRENT'] = '9.9.9'
-        result = self.run_install('--with-blip', success=False)
+        result = self.run_apply_step('trap cleanup EXIT; install_blip; register_choices', '--with-blip', success=False)
         calls = self.calls()
         self.assertIn('9.9.9', result.stderr)
         self.assertIn('1.2.23', result.stderr)
@@ -2123,7 +2143,7 @@ raise SystemExit(os.WEXITSTATUS(status))
         self.prepare_blip()
         installed = self.root / 'mise/installs/bun/9.9.9/bin/bun'
         self.env['FIXTURE_BUN_WHICH'] = str(installed)
-        result = self.run_install('--with-blip', success=False)
+        result = self.run_apply_step('trap cleanup EXIT; install_blip; register_choices', '--with-blip', success=False)
         calls = self.calls()
         self.assertIn('9.9.9', result.stderr)
         self.assertIn(['omarchy-remove-dev-env', 'bun'], calls)
@@ -2134,14 +2154,14 @@ raise SystemExit(os.WEXITSTATUS(status))
     def test_blip_is_not_enabled_when_bun_version_fails(self):
         self.prepare_blip()
         self.env['FIXTURE_BUN_STATUS'] = '1'
-        result = self.run_install('--with-blip', success=False)
+        result = self.run_apply_step('trap cleanup EXIT; install_blip; register_choices', '--with-blip', success=False)
         self.assertIn(['bun', '--version'], self.calls())
         self.assertIn('oven-sh/bun#17627', result.stderr)
         self.assertFalse(any(call[:3] == ['omarchy', 'plugin', 'add'] for call in self.calls()))
 
     def test_blip_outside_a_desktop_session_prints_the_command_and_does_not_add(self):
         self.prepare_blip(session=False)
-        result = self.run_install('--with-blip')
+        result = self.run_apply_step('trap cleanup EXIT; install_blip; register_choices', '--with-blip')
         self.assertIn('omarchy plugin add https://github.com/nixfred/blip.git --enable --yes', result.stdout)
         self.assertIn('blip-setup GATEWAY_USER@GATEWAY_MAGICDNS_NAME', result.stdout)
         self.assertFalse(any(call[:2] == ['omarchy', 'plugin'] for call in self.calls()))
@@ -2150,14 +2170,14 @@ raise SystemExit(os.WEXITSTATUS(status))
 
     def test_blip_refuses_unusable_plugin_list_json(self):
         self.prepare_blip(plugins='not-json')
-        result = self.run_install('--with-blip', success=False)
+        result = self.run_apply_step('trap cleanup EXIT; install_blip; register_choices', '--with-blip', success=False)
         self.assertIn('could not be read', result.stderr)
         self.assertFalse(any(call[:3] == ['omarchy', 'plugin', 'add'] for call in self.calls()))
 
     def test_blip_stops_when_plugin_list_fails(self):
         self.prepare_blip()
         self.env['FIXTURE_PLUGIN_LIST_STATUS'] = '1'
-        self.run_install('--with-blip', success=False)
+        self.run_apply_step('trap cleanup EXIT; install_blip; register_choices', '--with-blip', success=False)
         self.assertFalse(any(call[:3] == ['omarchy', 'plugin', 'add'] for call in self.calls()))
 
     def test_blip_checks_the_resolved_bun_binary_not_the_mise_shim(self):
@@ -2170,7 +2190,7 @@ raise SystemExit(os.WEXITSTATUS(status))
         resolved.chmod(0o755)
         self.env['PATH'] = f'{shim_dir}:{self.env["PATH"]}'
         self.prepare_blip(bun=True)
-        self.run_install('--with-blip')
+        self.run_apply_step('trap cleanup EXIT; install_blip; register_choices', '--with-blip')
         readelf_calls = [call for call in self.calls() if call[:2] == ['readelf', '-lW']]
         self.assertIn(str(resolved), [call[2] for call in readelf_calls])
         self.assertFalse(any('shims' in call[2] for call in readelf_calls))
@@ -2182,7 +2202,7 @@ raise SystemExit(os.WEXITSTATUS(status))
         (shim_dir / 'bun').symlink_to(self.bin / 'stub')
         self.env['PATH'] = f'{shim_dir}:{self.env["PATH"]}'
         self.prepare_blip()
-        result = self.run_install('--with-blip', success=False)
+        result = self.run_apply_step('trap cleanup EXIT; install_blip; register_choices', '--with-blip', success=False)
         self.assertIn('could not resolve', result.stderr)
         self.assertFalse(any(call[:3] == ['omarchy', 'plugin', 'add'] for call in self.calls()))
 
@@ -2228,7 +2248,7 @@ raise SystemExit(os.WEXITSTATUS(status))
         unit_dir.mkdir(parents=True)
         unit = unit_dir / 'easyeffects.service'
         unit.write_text('[Unit]\nDescription=user owned\n')
-        result = self.run_install('--without-easyeffects')
+        result = self.run_apply_step('if [[ $with_easyeffects -eq 1 ]]; then install_easyeffects; else echo "Skipped EasyEffects setup; any existing EasyEffects install and service were left alone."; fi; register_choices', '--without-easyeffects')
         self.assertIn('Skipped EasyEffects setup', result.stdout)
         self.assertEqual(unit.read_text(), '[Unit]\nDescription=user owned\n')
         self.assertFalse((unit_dir / 'groundwork-easyeffects.service').exists())
@@ -2278,7 +2298,7 @@ raise SystemExit(os.WEXITSTATUS(status))
         foreign.write_text('[Unit]\nDescription=user owned\n')
         owned_name = unit_dir / 'groundwork-easyeffects.service'
         owned_name.write_text('[Unit]\nDescription=not groundwork\n')
-        result = self.run_install(success=False)
+        result = self.run_apply_step('install_easyeffects', success=False)
         self.assertEqual(foreign.read_text(), '[Unit]\nDescription=user owned\n')
         self.assertEqual(owned_name.read_text(), '[Unit]\nDescription=not groundwork\n')
         self.assertIn('did not write it', result.stderr)
@@ -2292,7 +2312,7 @@ raise SystemExit(os.WEXITSTATUS(status))
         unit = unit_dir / 'groundwork-easyeffects.service'
         previous = '# Groundwork EasyEffects (decision 0024)\n[Unit]\nDescription=older\n'
         unit.write_text(previous)
-        self.run_install()
+        self.run_apply_step('install_easyeffects')
         self.assertEqual(foreign.read_text(), '[Unit]\nDescription=user owned\n')
         self.assertEqual(unit.read_text(), (REPO / 'config/groundwork-easyeffects.service').read_text())
         self.assertEqual((unit_dir / 'groundwork-easyeffects.service.bak-omarchy-groundwork').read_text(), previous)
@@ -2319,7 +2339,7 @@ raise SystemExit(os.WEXITSTATUS(status))
         (unit_dir / 'groundwork-easyeffects.service').symlink_to('/tmp/private-easyeffects.service')
         foreign = unit_dir / 'easyeffects.service'
         foreign.write_text('[Unit]\nDescription=user owned\n')
-        result = self.run_install(success=False)
+        result = self.run_apply_step('install_easyeffects', success=False)
         self.assertIn('Refusing to replace a symlink', result.stderr)
         self.assertTrue((unit_dir / 'groundwork-easyeffects.service').is_symlink())
         self.assertEqual(foreign.read_text(), '[Unit]\nDescription=user owned\n')
@@ -2331,7 +2351,7 @@ raise SystemExit(os.WEXITSTATUS(status))
         spaced.mkdir()
         (spaced / 'easyeffects').symlink_to(self.bin / 'stub')
         self.env['PATH'] = f'{spaced}:{self.env["PATH"]}'
-        result = self.run_install(success=False)
+        result = self.run_apply_step('install_easyeffects', success=False)
         self.assertIn('whitespace', result.stderr)
         self.assertFalse((self.root / 'home/.config/systemd/user/groundwork-easyeffects.service').exists())
         self.assert_no_easyeffects_systemctl(self.calls())
@@ -2357,14 +2377,14 @@ raise SystemExit(os.WEXITSTATUS(status))
     def test_easyeffects_retries_a_failed_enable_on_the_next_run(self):
         # Protects: a failed enable is retried after the unit file already matches.
         self.env['FIXTURE_EASYEFFECTS_SYSTEMCTL_STATUS'] = '1'
-        result = self.run_install()
+        result = self.run_apply_step('install_easyeffects; register_choices')
         marker = self.root / 'home/.local/state/groundwork/easyeffects-enable-needed'
         self.assertTrue(marker.is_file())
         self.assertIn('systemctl --user enable groundwork-easyeffects.service', result.stderr)
         self.assertNotIn('try-restart', result.stdout + result.stderr)
         (self.root / 'calls.jsonl').unlink()
         del self.env['FIXTURE_EASYEFFECTS_SYSTEMCTL_STATUS']
-        result = self.run_update()
+        result = self.run_apply_step('install_easyeffects', '--update')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn(['systemctl', '--user', 'enable', 'groundwork-easyeffects.service'], self.calls())
         self.assert_easyeffects_not_started(self.calls())
@@ -2376,14 +2396,14 @@ raise SystemExit(os.WEXITSTATUS(status))
         # Protects: a failed daemon-reload keeps the enable pending even if
         # enable itself returned success.
         (self.root / 'fail-next-user-daemon-reload').write_text('1\n')
-        result = self.run_install()
+        result = self.run_apply_step('install_easyeffects; register_choices')
         marker = self.root / 'home/.local/state/groundwork/easyeffects-enable-needed'
         self.assertTrue(marker.is_file())
         self.assertIn('daemon-reload', result.stderr)
         self.assertIn(['systemctl', '--user', 'enable', 'groundwork-easyeffects.service'], self.calls())
         self.assert_easyeffects_not_started(self.calls())
         (self.root / 'calls.jsonl').unlink()
-        result = self.run_update()
+        result = self.run_apply_step('install_easyeffects', '--update')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn(['systemctl', '--user', 'daemon-reload'], self.calls())
         self.assertIn(['systemctl', '--user', 'enable', 'groundwork-easyeffects.service'], self.calls())
@@ -2395,7 +2415,7 @@ raise SystemExit(os.WEXITSTATUS(status))
         legacy = self.root / 'home/.local/state/groundwork/easyeffects-restart-needed'
         legacy.parent.mkdir(parents=True)
         legacy.write_text('pending\n')
-        self.run_install()
+        self.run_apply_step('install_easyeffects')
         self.assertFalse(legacy.exists())
         self.assertFalse((self.root / 'home/.local/state/groundwork/easyeffects-enable-needed').exists())
         self.assert_easyeffects_not_started(self.calls())
@@ -2418,7 +2438,7 @@ raise SystemExit(os.WEXITSTATUS(status))
         icd.mkdir(parents=True)
         link = icd / 'asahi_icd.json'
         link.symlink_to('/tmp/private-icd.json')
-        result = self.run_install('--with-local-inference', success=False)
+        result = self.run_apply_step('install_local_inference; register_choices', '--with-local-inference', success=False)
         self.assertIn('No Asahi Vulkan ICD', result.stderr)
         self.assertFalse(any(call[:4] == ['omarchy', 'pkg', 'add', 'ollama'] for call in self.calls()))
         self.assertFalse((self.root / 'home/.config/groundwork/omarchy.json').exists())
@@ -2447,14 +2467,14 @@ raise SystemExit(os.WEXITSTATUS(status))
 
     def test_misaligned_ollama_does_not_save_the_preference(self):
         self.seed_honeykrisp_icd()
-        result = self.run_install('--with-local-inference', success=False)
+        result = self.run_apply_step('install_local_inference; register_choices', '--with-local-inference', success=False)
         self.assertIn('not aligned', result.stderr)
         self.assertIn(['omarchy', 'pkg', 'add', 'ollama-vulkan'], self.calls())
         self.assertFalse((self.root / 'home/.config/groundwork/omarchy.json').exists())
 
     def test_without_local_inference_records_off_and_adds_nothing(self):
         self.seed_honeykrisp_icd()
-        self.run_install('--without-local-inference')
+        self.run_apply_step('if [[ $with_local_inference -eq 1 ]]; then install_local_inference; fi; register_choices', '--without-local-inference')
         self.assertFalse(any(call[:3] == ['omarchy', 'pkg', 'add'] and call[3] in ('ollama', 'ollama-vulkan', 'vulkan-tools')
                              for call in self.calls()))
         saved = json.loads((self.root / 'home/.config/groundwork/omarchy.json').read_text())
@@ -2519,13 +2539,13 @@ raise SystemExit(os.WEXITSTATUS(status))
 
     def test_failed_linger_is_reported_and_setup_continues(self):
         self.env['FIXTURE_LINGER_STATUS'] = '1'
-        result = self.run_install()
+        result = self.run_apply_step('install_syncthing')
         self.assertIn('Could not enable lingering', result.stderr)
         marker = self.root / 'home/.local/state/groundwork/syncthing-pending'
         self.assertIn('Lingering is not enabled', marker.read_text())
 
     def test_waiting_for_tailscale_leaves_a_marker(self):
-        self.run_install()
+        self.run_apply_step('install_syncthing')
         marker = self.root / 'home/.local/state/groundwork/syncthing-pending'
         self.assertIn('waiting for Tailscale', marker.read_text())
 
@@ -2539,13 +2559,13 @@ raise SystemExit(os.WEXITSTATUS(status))
     def assert_battery_machine_does_not_linger(self, name):
         self.power_supply(name, 'Battery', 'System')
         self.power_supply('ac', 'Mains')
-        self.run_install()
+        self.run_apply_step('install_syncthing; register_choices')
         self.assertFalse(any(call[1:3] == ['loginctl', 'enable-linger'] for call in self.calls()), name)
         self.assertFalse((self.root / 'var/lib/systemd/linger').exists())
         # And a routine update does not need sudo for lingering.
         (self.root / 'calls.jsonl').unlink()
         self.env['FIXTURE_SUDO_CACHED'] = '0'
-        result = self.run_update()
+        result = self.run_apply_step('! syncthing_linger_needed && install_syncthing', '--update')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.privileged_calls(), [])
 
@@ -2560,7 +2580,7 @@ raise SystemExit(os.WEXITSTATUS(status))
         # A Bluetooth keyboard registers a Battery with device scope.
         self.power_supply('hid-keyboard', 'Battery', 'Device')
         self.power_supply('ac', 'Mains')
-        self.run_install()
+        self.run_apply_step('install_syncthing')
         self.assertTrue(any(call[1:3] == ['loginctl', 'enable-linger'] for call in self.privileged_calls()))
 
     def test_misaligned_syncthing_is_not_enabled(self):
@@ -2569,7 +2589,7 @@ raise SystemExit(os.WEXITSTATUS(status))
         binary.write_bytes(b'\x7fELF' + bytes(16))
         binary.chmod(0o755)
         self.env['FIXTURE_LOAD_ALIGN'] = '0x100'
-        result = self.run_install(success=False)
+        result = self.run_apply_step('install_syncthing; register_choices', success=False)
         self.assertIn('Refusing to treat Syncthing as installed', result.stderr)
         self.assertFalse(any(call[:1] == ['loginctl'] or call[1:2] == ['loginctl'] for call in self.calls()))
         self.assertFalse((self.root / 'home/.local/bin/groundwork-syncthing').exists())
@@ -2577,7 +2597,7 @@ raise SystemExit(os.WEXITSTATUS(status))
 
     def test_old_syncthing_stops_setup_with_an_actionable_message(self):
         self.env['FIXTURE_SYNCTHING_VERSION'] = 'syncthing v2.1.1 "x"'
-        result = self.run_install(success=False)
+        result = self.run_apply_step('install_syncthing; register_choices; [[ -z $syncthing_problem ]] || { echo "$syncthing_problem" >&2; exit 1; }', success=False)
         self.assertIn('older than 2.1.2', result.stderr)
         self.assertFalse((self.root / 'home/Shared').exists())
         # The update commands exist so the retry is possible.
@@ -2603,14 +2623,14 @@ raise SystemExit(os.WEXITSTATUS(status))
         desktop = self.root / 'home/.local/share/applications/Tailscale.desktop'
         desktop.parent.mkdir(parents=True)
         desktop.write_text('[Desktop Entry]\nExec=https://login.tailscale.com/admin/machines\n')
-        result = self.run_install('--without-keyd', '--without-screen-sharing')
+        result = self.run_apply_step('install_tailscale; register_choices', '--without-keyd', '--without-screen-sharing')
         self.assertEqual(self.tailscale_followup_calls(self.calls()), [])
         self.assert_no_tailscale_up(self.calls())
         self.assertNotIn('sudo tailscale up --accept-routes --timeout=5m', result.stdout)
         saved = json.loads((self.root / 'home/.config/groundwork/omarchy.json').read_text())
         self.assertNotIn('tailscale', saved)
         (self.root / 'calls.jsonl').unlink()
-        result = self.run_install('--without-keyd', '--without-screen-sharing')
+        result = self.run_apply_step('install_tailscale; register_choices', '--without-keyd', '--without-screen-sharing')
         self.assertEqual(self.tailscale_followup_calls(self.calls()), [])
         self.assert_no_tailscale_up(self.calls())
         self.assertNotIn('tailscale', json.loads((self.root / 'home/.config/groundwork/omarchy.json').read_text()))
@@ -2620,7 +2640,7 @@ raise SystemExit(os.WEXITSTATUS(status))
         # Protects: a daemon Omarchy already reports still gets the four follow-up steps.
         self.env['USER'] = 'fixture-user'
         self.env.update(FIXTURE_TAILSCALE_INSTALLED='1', FIXTURE_TAILSCALE_STATE='Running')
-        result = self.run_install('--without-keyd', '--without-screen-sharing')
+        result = self.run_apply_step('install_tailscale', '--without-keyd', '--without-screen-sharing')
         calls = self.calls()
         self.assertNotIn(['omarchy-pkg-add', 'tailscale'], calls)
         self.assertNotIn(['sudo', 'systemctl', 'enable', '--now', 'tailscaled.service'], calls)
@@ -2655,15 +2675,15 @@ raise SystemExit(os.WEXITSTATUS(status))
         desktop = self.root / 'home/.local/share/applications/Tailscale.desktop'
         desktop.parent.mkdir(parents=True)
         desktop.write_text('user owned tailscale app\n')
-        result = self.run_install('--without-tailscale', '--without-keyd', '--without-screen-sharing')
+        result = self.run_apply_step('if [[ $with_tailscale -eq 1 ]]; then install_tailscale; else echo "Skipped Tailscale setup; any existing Tailscale install was left alone."; fi; register_choices', '--without-tailscale', '--without-keyd', '--without-screen-sharing')
         self.assertIn('Skipped Tailscale setup', result.stdout)
         self.assertEqual(desktop.read_text(), 'user owned tailscale app\n')
         self.assertEqual(self.tailscale_followup_calls(self.calls()), [])
         self.assert_no_tailscale_up(self.calls())
         saved = json.loads((self.root / 'home/.config/groundwork/omarchy.json').read_text())
         self.assertIs(saved['tailscale'], False)
-        (self.root / 'calls.jsonl').unlink()
-        result = self.run_install('--without-keyd', '--without-screen-sharing')
+        (self.root / 'calls.jsonl').unlink(missing_ok=True)
+        result = self.run_apply_step('if [[ $with_tailscale -eq 1 ]]; then install_tailscale; else echo "Skipped Tailscale setup; any existing Tailscale install was left alone."; fi; register_choices', '--without-keyd', '--without-screen-sharing')
         self.assertIn('Skipped Tailscale setup', result.stdout)
         self.assertEqual(desktop.read_text(), 'user owned tailscale app\n')
         self.assertEqual(self.tailscale_followup_calls(self.calls()), [])
@@ -2672,7 +2692,7 @@ raise SystemExit(os.WEXITSTATUS(status))
     def test_tailscale_unattended_login_does_not_run_tailscale_up(self):
         # Protects: a machine that still needs login exits 0 with the next command.
         self.env.update(FIXTURE_TAILSCALE_INSTALLED='0', FIXTURE_TAILSCALE_STATE='NeedsLogin')
-        result = self.run_install('--without-keyd', '--without-screen-sharing')
+        result = self.run_apply_step('install_tailscale', '--without-keyd', '--without-screen-sharing')
         calls = self.calls()
         self.assertIn(['omarchy-pkg-add', 'tailscale'], calls)
         self.assertIn(['sudo', 'systemctl', 'enable', '--now', 'tailscaled.service'], calls)
@@ -2685,7 +2705,7 @@ raise SystemExit(os.WEXITSTATUS(status))
         self.assertIn('Complete tailnet sign-in with: sudo tailscale up --accept-routes --timeout=5m', result.stdout)
         self.env['FIXTURE_TAILSCALE_INSTALLED'] = '1'
         (self.root / 'calls.jsonl').unlink()
-        result = self.run_install('--without-keyd', '--without-screen-sharing')
+        result = self.run_apply_step('install_tailscale', '--without-keyd', '--without-screen-sharing')
         self.assertEqual(self.tailscale_followup_calls(self.calls()), [])
         self.assert_no_tailscale_up(self.calls())
         self.assertIn('Complete tailnet sign-in with: sudo tailscale up --accept-routes --timeout=5m', result.stdout)
@@ -2706,7 +2726,7 @@ raise SystemExit(os.WEXITSTATUS(status))
     def test_tailscale_timeout_on_direct_install_leaves_tailscale_unchanged(self):
         # Protects: a direct install also leaves Tailscale unchanged when the check does not finish.
         self.env['FIXTURE_TAILSCALE_INSTALLED'] = 'timeout'
-        result = self.run_install('--without-keyd', '--without-screen-sharing')
+        result = self.run_apply_step('install_tailscale', '--without-keyd', '--without-screen-sharing')
         self.assertIn("Omarchy's Tailscale check did not finish within 15 seconds, so setup left Tailscale unchanged.", result.stderr)
         self.assertIn('sudo tailscale up --accept-routes --timeout=5m', result.stdout)
         self.assertNotIn(['omarchy-pkg-add', 'tailscale'], self.calls())
@@ -2733,7 +2753,7 @@ raise SystemExit(os.WEXITSTATUS(status))
         desktop = self.root / 'home/.local/share/applications/Tailscale.desktop'
         desktop.parent.mkdir(parents=True)
         desktop.write_text('[Desktop Entry]\nExec=https://login.tailscale.com/admin/machines\n')
-        self.run_install('--without-keyd', '--without-screen-sharing')
+        self.run_apply_step('install_tailscale', '--without-keyd', '--without-screen-sharing')
         calls = self.calls()
         self.assertIn(['omarchy-runs-tailscale'], calls)
         self.assertNotIn(['omarchy-installed-service-tailscale'], calls)
@@ -2744,7 +2764,7 @@ raise SystemExit(os.WEXITSTATUS(status))
         (self.bin / 'omarchy-installed-service-tailscale').symlink_to(self.bin / 'stub')
         self.env['USER'] = 'fixture-user'
         self.env.update(FIXTURE_TAILSCALE_INSTALLED='0', FIXTURE_TAILSCALE_STATE='Running')
-        self.run_install('--without-keyd', '--without-screen-sharing')
+        self.run_apply_step('install_tailscale', '--without-keyd', '--without-screen-sharing')
         calls = self.calls()
         self.assertIn(['omarchy-installed-service-tailscale'], calls)
         self.assertNotIn(['omarchy-runs-tailscale'], calls)
@@ -2755,7 +2775,7 @@ raise SystemExit(os.WEXITSTATUS(status))
     def test_tailscale_missing_both_helpers_fails_clearly(self):
         # Protects: missing both Omarchy Tailscale helpers exits non-zero with a clear message.
         (self.bin / 'omarchy-runs-tailscale').unlink()
-        result = self.run_install('--without-keyd', '--without-screen-sharing', success=False)
+        result = self.run_apply_step('install_tailscale', '--without-keyd', '--without-screen-sharing', success=False)
         self.assertIn('Neither omarchy-runs-tailscale nor omarchy-installed-service-tailscale is on PATH.', result.stderr)
         self.assertIn('Tailscale was left unchanged.', result.stderr)
         self.assertEqual(self.tailscale_followup_calls(self.calls()), [])
@@ -2836,7 +2856,7 @@ raise SystemExit(os.WEXITSTATUS(status))
         bindings = self.root / 'home/.config/hypr/bindings.lua'
         bindings.parent.mkdir(parents=True)
         bindings.write_text('-- user\n')
-        self.run_install('--without-keyd', '--without-screen-sharing')
+        self.run_apply_step('install_antigravity', '--without-keyd', '--without-screen-sharing')
         settings = json.loads((self.root / 'home/.t3/userdata/settings.json').read_text())
         self.assertEqual(settings['providerInstances']['antigravity']['driver'], 'antigravity')
         self.assertEqual(bindings.read_text(), '-- user\n')
@@ -2848,7 +2868,7 @@ raise SystemExit(os.WEXITSTATUS(status))
         agy = self.bin / 'agy'
         agy.write_text('#!/bin/sh\nexit 0\n')
         agy.chmod(0o755)
-        result = self.run_install('--without-keyd', '--without-screen-sharing')
+        result = self.run_apply_step('install_antigravity', '--without-keyd', '--without-screen-sharing')
         self.assertNotIn(['omarchy-install-ai-cli', 'agy'], self.calls())
         self.assertIn('already installed', result.stdout)
         settings = self.root / 'home/.t3/userdata/settings.json'
@@ -2860,14 +2880,14 @@ raise SystemExit(os.WEXITSTATUS(status))
     def test_agy_installer_fallback_is_omarchy_pkg_add(self):
         self.enable_pacman()
         (self.bin / 'omarchy-install-ai-cli').unlink()
-        self.run_install('--without-keyd', '--without-screen-sharing')
+        self.run_apply_step('install_antigravity', '--without-keyd', '--without-screen-sharing')
         self.assertIn(['omarchy', 'pkg', 'add', 'antigravity-cli'], self.calls())
         settings = json.loads((self.root / 'home/.t3/userdata/settings.json').read_text())
         self.assertEqual(settings['providerInstances']['antigravity']['driver'], 'antigravity')
 
     def test_mise_declared_agy_skips_the_package_installer(self):
         self.env['FIXTURE_MISE_DECLARES_AGY'] = '1'
-        result = self.run_install('--without-keyd', '--without-screen-sharing')
+        result = self.run_apply_step('install_antigravity', '--without-keyd', '--without-screen-sharing')
         self.assertIn(['mise', 'install', 'agy'], self.calls())
         self.assertNotIn(['omarchy-install-ai-cli', 'agy'], self.calls())
         self.assertIn('binaryPath was not set', result.stdout)
@@ -2890,7 +2910,7 @@ raise SystemExit(os.WEXITSTATUS(status))
         settings.write_text(original)
         settings.chmod(0o640)
         pin = "T3 Code's Antigravity provider is enabled with binaryPath pinned to that agy"
-        result = self.run_install('--without-keyd', '--without-screen-sharing')
+        result = self.run_apply_step('install_antigravity', '--without-keyd', '--without-screen-sharing')
         self.assertEqual(settings.read_text(), original)
         self.assertEqual(settings.stat().st_mode & 0o777, 0o640)
         self.assertNotIn('sekret-value', result.stdout + result.stderr)
@@ -2899,7 +2919,7 @@ raise SystemExit(os.WEXITSTATUS(status))
         broken = '{ "apiKey": "sekret-value" \n'
         settings.write_text(broken)
         (self.root / 'calls.jsonl').unlink()
-        result = self.run_install('--without-keyd', '--without-screen-sharing')
+        result = self.run_apply_step('install_antigravity', '--without-keyd', '--without-screen-sharing')
         self.assertEqual(settings.read_text(), broken)
         self.assertIn('not valid JSON', result.stderr)
         self.assertNotIn('sekret-value', result.stdout + result.stderr)
@@ -2910,7 +2930,7 @@ raise SystemExit(os.WEXITSTATUS(status))
         self.enable_pacman()
         custom = self.root / 'custom-t3'
         self.env['T3CODE_HOME'] = str(custom)
-        self.run_install('--without-keyd', '--without-screen-sharing')
+        self.run_apply_step('install_antigravity', '--without-keyd', '--without-screen-sharing')
         saved = json.loads((custom / 'userdata' / 'settings.json').read_text())
         self.assertEqual(saved['providerInstances']['antigravity']['driver'], 'antigravity')
         self.assertFalse((self.root / 'home/.t3/userdata/settings.json').exists())
@@ -2923,7 +2943,7 @@ raise SystemExit(os.WEXITSTATUS(status))
         bindings.parent.mkdir(parents=True)
         bindings.write_text('-- user\n')
         pin = "T3 Code's Antigravity provider is enabled with binaryPath pinned to that agy"
-        result = self.run_install('--without-keyd', '--without-screen-sharing', success=False)
+        result = self.run_apply_step('install_antigravity', '--without-keyd', '--without-screen-sharing', success=False)
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn('absolute', result.stderr)
         self.assertIn('was not pinned', result.stderr)
@@ -2942,7 +2962,7 @@ raise SystemExit(os.WEXITSTATUS(status))
         lua.write_text('-- mine, not Groundwork\n')
         bindings = hypr / 'bindings.lua'
         bindings.write_text('-- user\n')
-        result = self.run_install('--without-keyd', '--without-screen-sharing')
+        result = self.run_apply_step('install_antigravity; if [[ $antigravity_bound -eq 1 ]]; then echo "Desktop bindings added here are Super+F12 for remote passthrough and Super+Shift+V for Antigravity."; else echo "The desktop binding added here is Super+F12 for remote passthrough."; fi', '--without-keyd', '--without-screen-sharing')
         self.assertEqual(lua.read_text(), '-- mine, not Groundwork\n')
         self.assertEqual(bindings.read_text(), '-- user\n')
         self.assertNotIn('Super+Shift+V', result.stdout)
@@ -2956,7 +2976,7 @@ raise SystemExit(os.WEXITSTATUS(status))
         bindings = self.root / 'home/.config/hypr/bindings.lua'
         bindings.parent.mkdir(parents=True)
         bindings.symlink_to(target)
-        result = self.run_install('--without-keyd', '--without-screen-sharing')
+        result = self.run_apply_step('install_antigravity; if [[ $antigravity_bound -eq 1 ]]; then echo "Desktop bindings added here are Super+F12 for remote passthrough and Super+Shift+V for Antigravity."; else echo "The desktop binding added here is Super+F12 for remote passthrough."; fi', '--without-keyd', '--without-screen-sharing')
         self.assertEqual(target.read_text(), '-- real\n')
         self.assertTrue(bindings.is_symlink())
         self.assertIn('symlink', result.stderr)
@@ -2968,7 +2988,7 @@ raise SystemExit(os.WEXITSTATUS(status))
     def test_unmappable_agy_is_dropped_and_not_pinned(self):
         self.enable_pacman()
         self.env['FIXTURE_AGY_UNMAPPABLE'] = '1'
-        result = self.run_install('--without-keyd', '--without-screen-sharing')
+        result = self.run_apply_step('install_antigravity', '--without-keyd', '--without-screen-sharing')
         self.assertIn(['omarchy', 'pkg', 'drop', 'antigravity-cli'], self.calls())
         self.assertNotIn(['omarchy', 'pkg', 'drop', 'antigravity'], self.calls())
         self.assertIn('Removed the antigravity-cli package this run had added.', result.stderr)
@@ -2980,28 +3000,28 @@ raise SystemExit(os.WEXITSTATUS(status))
     def test_a_remembered_agy_version_is_not_installed_again(self):
         self.enable_pacman()
         self.env['FIXTURE_AGY_UNMAPPABLE'] = '1'
-        self.run_install('--without-keyd', '--without-screen-sharing')
+        self.run_apply_step('install_antigravity', '--without-keyd', '--without-screen-sharing')
         remembered = self.root / 'home/.local/state/groundwork/antigravity-cli-rejected.json'
         self.assertIn('1.5.18-1', remembered.read_text())
         self.env.pop('FIXTURE_AGY_UNMAPPABLE')
         self.env['FIXTURE_FEED'] = 'antigravity-cli'
         self.env['FIXTURE_FEED_VERSION'] = '1.5.18-1'
         (self.root / 'calls.jsonl').unlink()
-        result = self.run_install('--without-keyd', '--without-screen-sharing')
+        result = self.run_apply_step('install_antigravity', '--without-keyd', '--without-screen-sharing')
         self.assertNotIn(['omarchy-install-ai-cli', 'agy'], self.calls())
         self.assertIn('will not try it again', result.stderr)
 
     def test_desktop_package_fallback_is_omarchy_pkg_add(self):
         self.enable_pacman()
         (self.bin / 'omarchy-pkg-add-curated').unlink()
-        self.run_install('--without-keyd', '--without-screen-sharing')
+        self.run_apply_step('install_antigravity', '--without-keyd', '--without-screen-sharing')
         self.assertIn(['omarchy', 'pkg', 'add', 'antigravity'], self.calls())
         settings = json.loads((self.root / 'home/.t3/userdata/settings.json').read_text())
         self.assertTrue(settings['providerInstances']['antigravity']['config']['binaryPath'].endswith('/usr/bin/agy'))
 
     def test_agy_install_failure_stops_setup(self):
         self.env['FIXTURE_AGY_INSTALL_STATUS'] = '1'
-        result = self.run_install('--without-keyd', '--without-screen-sharing', success=False)
+        result = self.run_apply_step('install_antigravity', '--without-keyd', '--without-screen-sharing', success=False)
         self.assertIn('omarchy-install-ai-cli agy failed.', result.stderr)
         self.assertFalse((self.root / 'home/.t3/userdata/settings.json').exists())
 
@@ -3033,7 +3053,7 @@ raise SystemExit(os.WEXITSTATUS(status))
 
     def test_rex_skips_server_install_without_systemd_user_session(self):
         self.env['FIXTURE_SYSTEMD_USER_STATUS'] = '1'
-        result = self.run_install('--without-keyd', '--without-screen-sharing')
+        result = self.run_apply_step('install_rex', '--without-keyd', '--without-screen-sharing')
         calls = self.calls()
         self.assertNotIn(['rex', 'server', 'install'], calls)
         self.assertIn(['omarchy', 'pkg', 'add', 'little-arms'], calls)
@@ -3041,7 +3061,7 @@ raise SystemExit(os.WEXITSTATUS(status))
         self.assertTrue((self.root / 'home/.config/rex/init.lua').is_file())
 
     def test_without_rex_saves_opt_out_and_skips_installation(self):
-        result = self.run_install('--without-keyd', '--without-screen-sharing', '--without-rex')
+        result = self.run_apply_step('if [[ $with_rex -eq 1 ]]; then install_rex; else echo "Skipped Rex setup; any existing rex, little-arms, user service, and ~/.config/rex/init.lua were left alone."; fi; register_choices', '--without-keyd', '--without-screen-sharing', '--without-rex')
         calls = self.calls()
         self.assertFalse(any(
             call[0] == 'curl' and 'https://pkgs.superlogical.com/rex/install.sh' in call
@@ -3131,7 +3151,7 @@ raise SystemExit(os.WEXITSTATUS(status))
 
     def test_missing_remmina_after_pkg_add_fails_setup(self):
         self.env['FIXTURE_REMMINA_SKIP_BIN'] = '1'
-        result = self.run_install('--without-keyd', '--without-screen-sharing', success=False)
+        result = self.run_apply_step('install_remmina', '--without-keyd', '--without-screen-sharing', success=False)
         self.assertIn('remmina is still unavailable after omarchy pkg add', result.stderr)
         calls = self.calls()
         self.assertNotIn(['omarchy', 'pkg', 'add', 'libvncserver'], calls)
@@ -3139,7 +3159,7 @@ raise SystemExit(os.WEXITSTATUS(status))
 
     def test_missing_libvncserver_after_pkg_add_fails_setup(self):
         self.env['FIXTURE_LIBVNCSERVER_SKIP_LIB'] = '1'
-        result = self.run_install('--without-keyd', '--without-screen-sharing', success=False)
+        result = self.run_apply_step('install_remmina', '--without-keyd', '--without-screen-sharing', success=False)
         self.assertIn('libvncserver is still unavailable after omarchy pkg add', result.stderr)
         self.assertFalse(any(call[0] in ('stow', 'hyprctl') for call in self.calls()))
 

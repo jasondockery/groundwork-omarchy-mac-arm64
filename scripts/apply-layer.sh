@@ -177,29 +177,42 @@ if [[ -n ${GROUNDWORK_TEST_ROOT:-} ]]; then
   test_root=$GROUNDWORK_TEST_ROOT
 fi
 
-root=$(cd "$(dirname "$0")/.." && pwd)
+apply_source_only=0
+if [[ ${GROUNDWORK_APPLY_SOURCE_ONLY:-0} -eq 1 && ${GROUNDWORK_TESTING:-0} -eq 1 ]]; then
+  apply_source_only=1
+fi
+
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$root"
-python3 "$root/scripts/groundwork-update.py" verify-lock
+if [[ $apply_source_only -eq 0 ]]; then
+  python3 "$root/scripts/groundwork-update.py" verify-lock
 
-if [[ $(uname -m) != aarch64 ]]; then
-  echo "This layer is for Apple Silicon Omarchy (aarch64). This machine is $(uname -m)." >&2
-  exit 1
-fi
+  if [[ $(uname -m) != aarch64 ]]; then
+    echo "This layer is for Apple Silicon Omarchy (aarch64). This machine is $(uname -m)." >&2
+    exit 1
+  fi
 
-if ! command -v omarchy >/dev/null; then
-  echo "omarchy is not installed. This layer is for Omarchy Mac." >&2
-  exit 1
-fi
+  if ! command -v omarchy >/dev/null; then
+    echo "omarchy is not installed. This layer is for Omarchy Mac." >&2
+    exit 1
+  fi
 
-if ! command -v stow >/dev/null; then
-  echo "stow is not installed. Install it with: omarchy pkg add stow" >&2
-  exit 1
+  if ! command -v stow >/dev/null; then
+    echo "stow is not installed. Install it with: omarchy pkg add stow" >&2
+    exit 1
+  fi
 fi
 
 preference_mode=setup
 [[ $updating -eq 0 ]] || preference_mode=update
-python3 "$root/scripts/groundwork-update.py" validate "$root"
-stored=$(python3 "$root/scripts/groundwork-update.py" preferences "$preference_mode")
+if [[ $apply_source_only -eq 0 ]]; then
+  python3 "$root/scripts/groundwork-update.py" validate "$root"
+fi
+if [[ $apply_source_only -eq 0 || ${GROUNDWORK_APPLY_SKIP_PREFS:-0} -ne 1 ]]; then
+  stored=$(python3 "$root/scripts/groundwork-update.py" preferences "$preference_mode")
+else
+  stored=""
+fi
 # Comma-separated migration offers the person declined (decision 0014).
 declined_migrations=""
 if [[ -n $stored ]]; then
@@ -333,15 +346,19 @@ cleanup() {
     brave_render_temps=()
   fi
 }
-trap cleanup EXIT
-
-extension_id=$(python3 "$root/scripts/groundwork-update.py" brave-extension-id)
-bitwarden_extension=${extension_id}.json
-extension_source=$(mktemp)
-brave_policy_source=$(mktemp)
-brave_render_temps=("$extension_source" "$brave_policy_source")
-python3 "$root/scripts/groundwork-update.py" render-brave-extension >"$extension_source"
-python3 "$root/scripts/groundwork-update.py" render-brave-policy >"$brave_policy_source"
+prepare_brave_render_sources() {
+  extension_id=$(python3 "$root/scripts/groundwork-update.py" brave-extension-id)
+  bitwarden_extension=${extension_id}.json
+  extension_source=$(mktemp)
+  brave_policy_source=$(mktemp)
+  brave_render_temps=("$extension_source" "$brave_policy_source")
+  python3 "$root/scripts/groundwork-update.py" render-brave-extension >"$extension_source"
+  python3 "$root/scripts/groundwork-update.py" render-brave-policy >"$brave_policy_source"
+}
+if [[ $apply_source_only -eq 0 ]]; then
+  trap cleanup EXIT
+  prepare_brave_render_sources
+fi
 
 # Each privileged step has a check that needs no sudo. A routine update uses
 # them to ask for administrator permission only when something must change.
@@ -1096,68 +1113,70 @@ privileged_changes_needed() {
 }
 
 needs_privilege=1
-if [[ $updating -eq 1 ]] && ! privileged_changes_needed; then
-  needs_privilege=0
-  echo "No administrator changes are needed for this update; sudo was not used."
-fi
-
-if [[ "$EUID" -ne 0 && $needs_privilege -eq 1 && $updating -eq 1 ]]; then
-  # Prime sudo once in the foreground terminal before the first privileged step.
-  if [[ -r /dev/tty && -w /dev/tty ]] && : </dev/tty >/dev/null; then
-    echo "This update changes system settings and needs administrator permission."
-    # Read-only. When discards are still off, this says the disk passphrase is
-    # a separate prompt from the administrator password.
-    python3 "$root/scripts/groundwork-storage.py" explain || true
-    sudo_status=0
-    # shellcheck disable=SC2024
-    sudo /usr/bin/true </dev/tty >/dev/tty 2>/dev/tty || sudo_status=$?
-    if [[ "$sudo_status" -ne 0 ]]; then
-      echo "Administrator permission was not granted, so nothing was changed." >&2
-      exit "$sudo_status"
-    fi
-  elif ! sudo -n /usr/bin/true 2>/dev/null; then
-    echo "This update needs administrator permission, and no terminal is available to ask for it." >&2
-    python3 "$root/scripts/groundwork-storage.py" explain >&2 || true
-    echo "Nothing was changed. Run update-all or groundwork-update from a terminal." >&2
-    exit 1
+if [[ $apply_source_only -eq 0 ]]; then
+  if [[ $updating -eq 1 ]] && ! privileged_changes_needed; then
+    needs_privilege=0
+    echo "No administrator changes are needed for this update; sudo was not used."
   fi
-fi
 
-if [[ "$EUID" -ne 0 && $needs_privilege -eq 1 ]]; then
-  if [[ $updating -eq 0 ]] && ! sudo -n true 2>/dev/null; then
+  if [[ "$EUID" -ne 0 && $needs_privilege -eq 1 && $updating -eq 1 ]]; then
+    # Prime sudo once in the foreground terminal before the first privileged step.
     if [[ -r /dev/tty && -w /dev/tty ]] && : </dev/tty >/dev/null; then
-      echo "This install needs an administrator password for Tailscale, the browser extension, keyd, lingering, and masking tmp.mount."
-      echo "Enter your password when asked. This approval covers the privileged steps in this run."
+      echo "This update changes system settings and needs administrator permission."
+      # Read-only. When discards are still off, this says the disk passphrase is
+      # a separate prompt from the administrator password.
+      python3 "$root/scripts/groundwork-storage.py" explain || true
       sudo_status=0
-      # sudo -v reads the password on its own standard input. Point that prompt
-      # at the terminal. These redirects are not a command run under sudo.
       # shellcheck disable=SC2024
-      sudo -v </dev/tty >/dev/tty 2>/dev/tty || sudo_status=$?
+      sudo /usr/bin/true </dev/tty >/dev/tty 2>/dev/tty || sudo_status=$?
       if [[ "$sudo_status" -ne 0 ]]; then
         echo "Administrator permission was not granted, so nothing was changed." >&2
-        echo "Run ./install.sh from a terminal and enter your password when asked." >&2
         exit "$sudo_status"
       fi
-    else
-      echo "This install needs an administrator password, and no terminal is available to ask for it." >&2
-      echo "Nothing was changed. Run ./install.sh from a terminal and enter your password when asked." >&2
+    elif ! sudo -n /usr/bin/true 2>/dev/null; then
+      echo "This update needs administrator permission, and no terminal is available to ask for it." >&2
+      python3 "$root/scripts/groundwork-storage.py" explain >&2 || true
+      echo "Nothing was changed. Run update-all or groundwork-update from a terminal." >&2
       exit 1
     fi
   fi
-  sudo_keepalive_pid=""
-  # Own the sleeper so the exit trap can stop the refresh immediately.
-  (
-    sleep_pid=""
-    trap 'if [[ -n "$sleep_pid" ]]; then kill "$sleep_pid" 2>/dev/null || true; fi; exit 0' TERM INT
-    while kill -0 "$$" 2>/dev/null; do
-      sleep 50 &
-      sleep_pid=$!
-      wait "$sleep_pid" || exit 0
+
+  if [[ "$EUID" -ne 0 && $needs_privilege -eq 1 ]]; then
+    if [[ $updating -eq 0 ]] && ! sudo -n true 2>/dev/null; then
+      if [[ -r /dev/tty && -w /dev/tty ]] && : </dev/tty >/dev/null; then
+        echo "This install needs an administrator password for Tailscale, the browser extension, keyd, lingering, and masking tmp.mount."
+        echo "Enter your password when asked. This approval covers the privileged steps in this run."
+        sudo_status=0
+        # sudo -v reads the password on its own standard input. Point that prompt
+        # at the terminal. These redirects are not a command run under sudo.
+        # shellcheck disable=SC2024
+        sudo -v </dev/tty >/dev/tty 2>/dev/tty || sudo_status=$?
+        if [[ "$sudo_status" -ne 0 ]]; then
+          echo "Administrator permission was not granted, so nothing was changed." >&2
+          echo "Run ./install.sh from a terminal and enter your password when asked." >&2
+          exit "$sudo_status"
+        fi
+      else
+        echo "This install needs an administrator password, and no terminal is available to ask for it." >&2
+        echo "Nothing was changed. Run ./install.sh from a terminal and enter your password when asked." >&2
+        exit 1
+      fi
+    fi
+    sudo_keepalive_pid=""
+    # Own the sleeper so the exit trap can stop the refresh immediately.
+    (
       sleep_pid=""
-      sudo -n true 2>/dev/null || exit 0
-    done
-  ) &
-  sudo_keepalive_pid=$!
+      trap 'if [[ -n "$sleep_pid" ]]; then kill "$sleep_pid" 2>/dev/null || true; fi; exit 0' TERM INT
+      while kill -0 "$$" 2>/dev/null; do
+        sleep 50 &
+        sleep_pid=$!
+        wait "$sleep_pid" || exit 0
+        sleep_pid=""
+        sudo -n true 2>/dev/null || exit 0
+      done
+    ) &
+    sudo_keepalive_pid=$!
+  fi
 fi
 
 # Keep the AI workbench and private recovery path available on every Apple
@@ -1355,19 +1374,24 @@ install_provider_cli() {
   echo "Install it later with: omarchy-install-ai-cli $provider (or omarchy pkg add $package)." >&2
   return 0
 }
-for provider in claude codex opencode grok; do
-  if ! provider_ready "$provider"; then
-    install_provider_cli "$provider"
-  fi
-done
-install_cursor
+apply_provider_clis_step() {
+  for provider in claude codex opencode grok; do
+    if ! provider_ready "$provider"; then
+      install_provider_cli "$provider"
+    fi
+  done
+}
+if [[ $apply_source_only -eq 0 ]]; then
+  apply_provider_clis_step
+  install_cursor
 
-# update-all checks T3 Code builds with readelf before they are applied.
-install_package binutils readelf
+  # update-all checks T3 Code builds with readelf before they are applied.
+  install_package binutils readelf
 
-# Default host tools that scripts and test harnesses assume and Omarchy does not
-# ship (decision 0021, issue #130). groundwork-doctor checks the full list.
+  # Default host tools that scripts and test harnesses assume and Omarchy does not
+  # ship (decision 0021, issue #130). groundwork-doctor checks the full list.
 install_package lsof
+fi
 # No aarch64 shellcheck build exists in Arch Linux ARM or the Omarchy feed (checked
 # 2026-11-03), so it comes from the AUR's shellcheck-bin, upstream's static
 # release. An existing shellcheck from any source is kept. It is optional: it is
@@ -1400,7 +1424,9 @@ install_shellcheck() {
     echo "Install it later with: omarchy pkg aur add shellcheck-bin" >&2
   fi
 }
+if [[ $apply_source_only -eq 0 ]]; then
 install_shellcheck
+fi
 
 # Mask tmp.mount once. The live /tmp is not stopped, unmounted, resized, or
 # emptied: the change takes effect at the next boot. Upstream systemd-tmpfiles
@@ -1446,7 +1472,7 @@ apply_tmp_on_disk() {
   fi
 }
 tmp_problem=""
-apply_tmp_on_disk
+[[ $apply_source_only -eq 0 ]] && apply_tmp_on_disk
 
 # Journal size limit (decision 0019). It is tried only when administrator permission
 # is already available (setup asks up front), so on its own it never prompts for a
@@ -1472,21 +1498,23 @@ apply_journald_limit() {
   fi
   echo "Capped the journal at 1 GiB. Older logs beyond that are removed; upstream's limit is 4 GiB."
 }
-apply_journald_limit
+[[ $apply_source_only -eq 0 ]] && apply_journald_limit
 
 # Scratch roots under ~/.cache named in this machine's omarchy.json
 # (scratch_dirs, decision 0022). Each is created with mode 0700 on disk, and a
 # name that resolves onto tmpfs, into a git work tree, ~/code, or a Syncthing
 # folder this layer manages is refused. No sudo.
 scratch_problem=""
-if ! python3 "$root/scripts/groundwork-tmp.py" apply-scratch; then
-  scratch_problem="A scratch root in omarchy.json was refused. Fix the message above and rerun."
-fi
-install_package herdr
-if [[ $with_tailscale -eq 1 ]]; then
-  install_tailscale
-else
-  echo "Skipped Tailscale setup; any existing Tailscale install was left alone."
+if [[ $apply_source_only -eq 0 ]]; then
+  if ! python3 "$root/scripts/groundwork-tmp.py" apply-scratch; then
+    scratch_problem="A scratch root in omarchy.json was refused. Fix the message above and rerun."
+  fi
+  install_package herdr
+  if [[ $with_tailscale -eq 1 ]]; then
+    install_tailscale
+  else
+    echo "Skipped Tailscale setup; any existing Tailscale install was left alone."
+  fi
 fi
 
 # Omarchy owns Obsidian's package, theme, and launch shortcut. A new Bitwarden
@@ -1559,38 +1587,45 @@ install_native_bitwarden() {
   fi
   return 1
 }
-install_package obsidian
-install_package bitwarden-cli bw
 # Set when the package was tried and refused here, so this run does not offer it.
 # bitwarden_ready is 1 when a desktop Bitwarden this layer accepts is already here.
 bitwarden_native_failed=0
 bitwarden_ready=0
-if bitwarden_command_present || bitwarden_flatpak_installed; then
-  bitwarden_ready=1
-elif bitwarden_native_available; then
-  if install_native_bitwarden; then
+apply_bitwarden_step() {
+  bitwarden_native_failed=0
+  bitwarden_ready=0
+  if bitwarden_command_present || bitwarden_flatpak_installed; then
+    bitwarden_ready=1
+  elif bitwarden_native_available; then
+    if install_native_bitwarden; then
+      bitwarden_ready=1
+    else
+      bitwarden_native_failed=1
+      echo "Omarchy's bitwarden package is not usable here. The user Flatpak is installed only when the feed has no bitwarden package, so Bitwarden desktop was not installed." >&2
+    fi
+  elif bitwarden_in_feed; then
+    # The feed still has a version this kernel already refused. Stay quiet and
+    # leave the Flatpak uninstalled until that version changes.
+    bitwarden_native_failed=1
+  elif bitwarden_feed_absent; then
+    # A failing fallback install stops setup, as it did when the Flatpak was the
+    # only desktop path. set -e exits on that failure.
+    ensure_user_flatpak "$bitwarden_flatpak"
     bitwarden_ready=1
   else
     bitwarden_native_failed=1
-    echo "Omarchy's bitwarden package is not usable here. The user Flatpak is installed only when the feed has no bitwarden package, so Bitwarden desktop was not installed." >&2
+    echo "pacman -Si bitwarden could not be read, so the user Flatpak was not installed. Rerun ./install.sh once that query succeeds." >&2
   fi
-elif bitwarden_in_feed; then
-  # The feed still has a version this kernel already refused. Stay quiet and
-  # leave the Flatpak uninstalled until that version changes.
-  bitwarden_native_failed=1
-elif bitwarden_feed_absent; then
-  # A failing fallback install stops setup, as it did when the Flatpak was the
-  # only desktop path. set -e exits on that failure.
-  ensure_user_flatpak "$bitwarden_flatpak"
-  bitwarden_ready=1
-else
-  bitwarden_native_failed=1
-  echo "pacman -Si bitwarden could not be read, so the user Flatpak was not installed. Rerun ./install.sh once that query succeeds." >&2
-fi
+}
 freetube_ready=1
-if ! ensure_user_flatpak io.freetubeapp.FreeTube; then
-  freetube_ready=0
-  echo "FreeTube could not be installed. Setup continues. Resolve the Flatpak error and rerun ./install.sh." >&2
+if [[ $apply_source_only -eq 0 ]]; then
+  install_package obsidian
+  install_package bitwarden-cli bw
+  apply_bitwarden_step
+  if ! ensure_user_flatpak io.freetubeapp.FreeTube; then
+    freetube_ready=0
+    echo "FreeTube could not be installed. Setup continues. Resolve the Flatpak error and rerun ./install.sh." >&2
+  fi
 fi
 
 # EasyEffects equalizer (decision 0024). On by default. No ~/.config/easyeffects
@@ -1654,10 +1689,12 @@ install_easyeffects() {
     echo "The next ./install.sh or update-all retries this enable." >&2
   fi
 }
-if [[ $with_easyeffects -eq 1 ]]; then
-  install_easyeffects
-else
-  echo "Skipped EasyEffects setup; any existing EasyEffects install and service were left alone."
+if [[ $apply_source_only -eq 0 ]]; then
+  if [[ $with_easyeffects -eq 1 ]]; then
+    install_easyeffects
+  else
+    echo "Skipped EasyEffects setup; any existing EasyEffects install and service were left alone."
+  fi
 fi
 
 # Antigravity CLI and desktop (issue 162). On by default. agy comes from
@@ -1853,10 +1890,12 @@ install_antigravity() {
     python3 "$root/scripts/groundwork-antigravity.py" unbind || true
   fi
 }
-if [[ $with_antigravity -eq 1 ]]; then
-  install_antigravity
-else
-  echo "Skipped Antigravity setup; any existing agy, Antigravity Desktop, T3 Code provider, and key binding were left alone."
+if [[ $apply_source_only -eq 0 ]]; then
+  if [[ $with_antigravity -eq 1 ]]; then
+    install_antigravity
+  else
+    echo "Skipped Antigravity setup; any existing agy, Antigravity Desktop, T3 Code provider, and key binding were left alone."
+  fi
 fi
 
 # Rex server/CLI and Omarchy native desktop client little-arms (issue 164).
@@ -1915,43 +1954,47 @@ install_rex() {
     echo "Rex is installed with little-arms; existing ~/.config/rex/init.lua was left unchanged. See docs/apps/rex.md."
   fi
 }
-if [[ $with_rex -eq 1 ]]; then
-  install_rex
-else
-  echo "Skipped Rex setup; any existing rex, little-arms, user service, and ~/.config/rex/init.lua were left alone."
-fi
-
-# Brave's release channel, through Omarchy. Brave Origin is a different browser
-# and is not installed here. Chromium is part of the base system and is kept.
-install_missing_brave
-
-# Use the same external-extension mechanism as Omarchy's 1Password service.
-# Chromium fetches and updates the official Web Store extension per profile.
-# Brave is not Google-branded, so this same /usr/share/chromium/extensions path
-# is the one Chromium's standalone lookup uses. No account state, profile
-# database, or forced-install policy is written. If Brave ignores the manifest,
-# that is reported from the machine; it is not fixed by forcing the extension.
-if command -v chromium >/dev/null || brave_package_command; then
-  if [[ $updating -eq 0 ]] || ! chromium_extension_current; then
-    # Chromium and Brave must traverse both directories even when setup uses umask 077.
-    # Explicit modes also repair directories created by an earlier setup run.
-    sudo install -d -m 755 "$chromium_dir" "$extension_dir"
-    if ! sudo cmp -s "$extension_source" "$extension_dir/$bitwarden_extension"; then
-      sudo cp --backup=numbered --remove-destination "$extension_source" "$extension_dir/$bitwarden_extension"
+apply_brave_extension_step() {
+  # Use the same external-extension mechanism as Omarchy's 1Password service.
+  # Chromium fetches and updates the official Web Store extension per profile.
+  # Brave is not Google-branded, so this same /usr/share/chromium/extensions path
+  # is the one Chromium's standalone lookup uses. No account state, profile
+  # database, or forced-install policy is written. If Brave ignores the manifest,
+  # that is reported from the machine; it is not fixed by forcing the extension.
+  if command -v chromium >/dev/null || brave_package_command; then
+    if [[ $updating -eq 0 ]] || ! chromium_extension_current; then
+      # Chromium and Brave must traverse both directories even when setup uses umask 077.
+      # Explicit modes also repair directories created by an earlier setup run.
+      sudo install -d -m 755 "$chromium_dir" "$extension_dir"
+      if ! sudo cmp -s "$extension_source" "$extension_dir/$bitwarden_extension"; then
+        sudo cp --backup=numbered --remove-destination "$extension_source" "$extension_dir/$bitwarden_extension"
+      fi
+      sudo chmod 644 "$extension_dir/$bitwarden_extension"
     fi
-    sudo chmod 644 "$extension_dir/$bitwarden_extension"
-  fi
-  # Brave's brave-bin reads the same /usr/share/chromium/extensions manifest.
-  # A Brave Flatpak or another brave command does not.
-  if command -v chromium >/dev/null && brave_package_command; then
-    echo "Bitwarden's official extension is registered for Chromium and Brave. Restart each of them, approve it if prompted, and sign in in each profile."
-  elif brave_package_command; then
-    echo "Bitwarden's official extension is registered for Brave. Restart Brave, approve it if prompted, and sign in in each profile."
+    # Brave's brave-bin reads the same /usr/share/chromium/extensions manifest.
+    # A Brave Flatpak or another brave command does not.
+    if command -v chromium >/dev/null && brave_package_command; then
+      echo "Bitwarden's official extension is registered for Chromium and Brave. Restart each of them, approve it if prompted, and sign in in each profile."
+    elif brave_package_command; then
+      echo "Bitwarden's official extension is registered for Brave. Restart Brave, approve it if prompted, and sign in in each profile."
+    else
+      echo "Bitwarden's official extension is registered for Chromium. Restart Chromium, approve it if prompted, and sign in in each profile."
+    fi
   else
-    echo "Bitwarden's official extension is registered for Chromium. Restart Chromium, approve it if prompted, and sign in in each profile."
+    echo "Neither Chromium nor Brave is installed, so the Bitwarden extension was not registered. Google Chrome is not covered; install Bitwarden from the Chrome Web Store, or rerun setup after installing Brave."
   fi
-else
-  echo "Neither Chromium nor Brave is installed, so the Bitwarden extension was not registered. Google Chrome is not covered; install Bitwarden from the Chrome Web Store, or rerun setup after installing Brave."
+}
+if [[ $apply_source_only -eq 0 ]]; then
+  if [[ $with_rex -eq 1 ]]; then
+    install_rex
+  else
+    echo "Skipped Rex setup; any existing rex, little-arms, user service, and ~/.config/rex/init.lua were left alone."
+  fi
+
+  # Brave's release channel, through Omarchy. Brave Origin is a different browser
+  # and is not installed here. Chromium is part of the base system and is kept.
+  install_missing_brave
+  apply_brave_extension_step
 fi
 
 # T3 Code comes from Omarchy's installer (decision 0020), the self-updating
@@ -2002,87 +2045,92 @@ run_t3_installer() {
     return 3
   fi
 }
-if t3_install_needed; then
-  echo "Installing T3 Code with omarchy-install-ai-t3-code nightly…"
-  t3_status=0
-  run_t3_installer || t3_status=$?
-  # Like a missing package, no app at all stops before home changes. A build
-  # that is in place but failed its check, or an unfinished installer, leaves
-  # the rest of setup to finish first.
-  [[ $t3_status -ne 1 ]] || exit 1
-  case $t3_status in
-    2) t3_problem="T3 Code did not pass its check on this kernel; see the warning above." ;;
-    3) t3_problem="omarchy-install-ai-t3-code did not finish; see the message above." ;;
-  esac
-fi
-# Setup checks any installed AppImage that has not passed yet: one from
-# Omarchy's menu, or one an earlier, failed install left behind. The check
-# returns at once for a file that matches the kept last-good copy, and does
-# nothing on 4 KiB pages. update-all checks it in its own T3 step.
-if [[ $updating -eq 0 && $t3_checked -eq 0 && -f $t3_appimage ]]; then
-  t3_checked=1
-  if ! t3_check_installed; then
-    t3_problem="The installed T3 Code did not pass its check on this kernel; see the warning above."
+apply_t3_step() {
+  if t3_install_needed; then
+    echo "Installing T3 Code with omarchy-install-ai-t3-code nightly…"
+    t3_status=0
+    run_t3_installer || t3_status=$?
+    # Like a missing package, no app at all stops before home changes. A build
+    # that is in place but failed its check, or an unfinished installer, leaves
+    # the rest of setup to finish first.
+    [[ $t3_status -ne 1 ]] || exit 1
+    case $t3_status in
+      2) t3_problem="T3 Code did not pass its check on this kernel; see the warning above." ;;
+      3) t3_problem="omarchy-install-ai-t3-code did not finish; see the message above." ;;
+    esac
   fi
-fi
-
-# The t3 command is the app's bundled CLI, ~/.t3/bin/t3, which the app writes
-# on its first launch. Omarchy's installer links ~/.local/bin/t3 to it unless a
-# t3 of the user's own is there. A bun CLI link is the t3-cli switch's or offer's job.
-hash -r
-if t3_cli_installed; then
-  :
-elif [[ ! -e $t3_link && ! -L $t3_link ]] || [[ $(readlink "$t3_link" 2>/dev/null) != "$t3_app_cli" ]]; then
-  if [[ $updating -eq 0 && ( -e $t3_link || -L $t3_link ) ]]; then
-    echo "$t3_link is not T3 Code's t3 ($t3_app_cli), so it was left alone."
-  fi
-elif [[ ! -x $t3_app_cli ]]; then
-  [[ ! -f $t3_appimage ]] || echo "Open T3 Code once from the app launcher. It then installs its t3 command at $t3_app_cli."
-else
-  effective_t3="$(command -v t3 || true)"
-  if [[ -z $effective_t3 || ! $effective_t3 -ef $t3_link ]]; then
-    printf 'T3 command shadowing or missing PATH entry: effective=%s, installed=%s\n' "${effective_t3:-none}" "$t3_link" >&2
-    # The PATH-shadow report (issue #107) names the shell file that puts the
-    # winning directory first. It only reads, and it cannot change this outcome.
-    T3CODE_INSTALL_BIN_DIR=$(dirname "$t3_link") timeout --kill-after=5s 30 \
-      python3 "$root/scripts/groundwork-path-shadow.py" t3 >&2 || true
-    printf 'Prepend %q to PATH in your user shell configuration, start a fresh shell, and rerun ./install.sh.\n' "$(dirname "$t3_link")" >&2
-    echo "The existing npm/system installation was preserved; remove it only through its original package manager if desired." >&2
-    exit 1
-  fi
-  if ! t3_reported=$(timeout --kill-after=5s 30 "$t3_link" --version 2>/dev/null) || [[ -z $t3_reported ]]; then
-    echo "T3 Code's t3 command ($t3_app_cli) did not report a version. Open T3 Code once, then rerun ./install.sh." >&2
-    exit 1
-  fi
-fi
-
-# The running app registers a second, hidden launcher entry. Keep one; this
-# skips, and says so, while T3 Code is running. update-all runs the same check
-# after it updates T3, so an update run leaves it to that step.
-if [[ $updating -eq 0 ]]; then
-  python3 "$root/scripts/groundwork-t3-launcher.py" reconcile || echo "T3 Code launcher check failed; setup continues." >&2
-fi
-
-# Pin Node in the user's mise config so Omarchy's node = "latest" does not move
-# to the next major on its own (decision 0016). A failure here never stops setup.
-if command -v mise >/dev/null; then
-  node_pin_status=0
-  python3 "$root/scripts/groundwork-node-pin.py" apply || node_pin_status=$?
-  if [[ $node_pin_status -eq 3 ]]; then
-    node_pin_version=$(python3 "$root/scripts/groundwork-node-pin.py" version)
-    if timeout --kill-after=5s 600 mise install "node@$node_pin_version" </dev/null; then
-      echo "Node $node_pin_version is pinned and installed."
-    else
-      echo "Node $node_pin_version is pinned in your mise config but NOT installed yet. Run: mise install node@$node_pin_version" >&2
+  # Setup checks any installed AppImage that has not passed yet: one from
+  # Omarchy's menu, or one an earlier, failed install left behind. The check
+  # returns at once for a file that matches the kept last-good copy, and does
+  # nothing on 4 KiB pages. update-all checks it in its own T3 step.
+  if [[ $updating -eq 0 && $t3_checked -eq 0 && -f $t3_appimage ]]; then
+    t3_checked=1
+    if ! t3_check_installed; then
+      t3_problem="The installed T3 Code did not pass its check on this kernel; see the warning above."
     fi
-  elif [[ $node_pin_status -ne 0 ]]; then
-    echo "Node pin check failed; setup continues." >&2
   fi
-else
-  echo "mise is not installed, so the Node pin was skipped."
-fi
 
-python3 "$root/scripts/seed-obsidian.py" "${GROUNDWORK_OBSIDIAN_VAULT:-$HOME/Documents/Obsidian/my_obsidian_vault}"
+  # The t3 command is the app's bundled CLI, ~/.t3/bin/t3, which the app writes
+  # on its first launch. Omarchy's installer links ~/.local/bin/t3 to it unless a
+  # t3 of the user's own is there. A bun CLI link is the t3-cli switch's or offer's job.
+  hash -r
+  if t3_cli_installed; then
+    :
+  elif [[ ! -e $t3_link && ! -L $t3_link ]] || [[ $(readlink "$t3_link" 2>/dev/null) != "$t3_app_cli" ]]; then
+    if [[ $updating -eq 0 && ( -e $t3_link || -L $t3_link ) ]]; then
+      echo "$t3_link is not T3 Code's t3 ($t3_app_cli), so it was left alone."
+    fi
+  elif [[ ! -x $t3_app_cli ]]; then
+    [[ ! -f $t3_appimage ]] || echo "Open T3 Code once from the app launcher. It then installs its t3 command at $t3_app_cli."
+  else
+    effective_t3="$(command -v t3 || true)"
+    if [[ -z $effective_t3 || ! $effective_t3 -ef $t3_link ]]; then
+      printf 'T3 command shadowing or missing PATH entry: effective=%s, installed=%s\n' "${effective_t3:-none}" "$t3_link" >&2
+      # The PATH-shadow report (issue #107) names the shell file that puts the
+      # winning directory first. It only reads, and it cannot change this outcome.
+      T3CODE_INSTALL_BIN_DIR=$(dirname "$t3_link") timeout --kill-after=5s 30 \
+        python3 "$root/scripts/groundwork-path-shadow.py" t3 >&2 || true
+      printf 'Prepend %q to PATH in your user shell configuration, start a fresh shell, and rerun ./install.sh.\n' "$(dirname "$t3_link")" >&2
+      echo "The existing npm/system installation was preserved; remove it only through its original package manager if desired." >&2
+      exit 1
+    fi
+    if ! t3_reported=$(timeout --kill-after=5s 30 "$t3_link" --version 2>/dev/null) || [[ -z $t3_reported ]]; then
+      echo "T3 Code's t3 command ($t3_app_cli) did not report a version. Open T3 Code once, then rerun ./install.sh." >&2
+      exit 1
+    fi
+  fi
+}
+if [[ $apply_source_only -eq 0 ]]; then
+  apply_t3_step
+
+  # The running app registers a second, hidden launcher entry. Keep one; this
+  # skips, and says so, while T3 Code is running. update-all runs the same check
+  # after it updates T3, so an update run leaves it to that step.
+  if [[ $updating -eq 0 ]]; then
+    python3 "$root/scripts/groundwork-t3-launcher.py" reconcile || echo "T3 Code launcher check failed; setup continues." >&2
+  fi
+
+  # Pin Node in the user's mise config so Omarchy's node = "latest" does not move
+  # to the next major on its own (decision 0016). A failure here never stops setup.
+  if command -v mise >/dev/null; then
+    node_pin_status=0
+    python3 "$root/scripts/groundwork-node-pin.py" apply || node_pin_status=$?
+    if [[ $node_pin_status -eq 3 ]]; then
+      node_pin_version=$(python3 "$root/scripts/groundwork-node-pin.py" version)
+      if timeout --kill-after=5s 600 mise install "node@$node_pin_version" </dev/null; then
+        echo "Node $node_pin_version is pinned and installed."
+      else
+        echo "Node $node_pin_version is pinned in your mise config but NOT installed yet. Run: mise install node@$node_pin_version" >&2
+      fi
+    elif [[ $node_pin_status -ne 0 ]]; then
+      echo "Node pin check failed; setup continues." >&2
+    fi
+  else
+    echo "mise is not installed, so the Node pin was skipped."
+  fi
+
+  python3 "$root/scripts/seed-obsidian.py" "${GROUNDWORK_OBSIDIAN_VAULT:-$HOME/Documents/Obsidian/my_obsidian_vault}"
+fi
 
 # Remmina VNC client for controlling remote Macs over Tailscale (issue #173).
 # Both remmina and libvncserver ship in Arch Linux ARM extra (aarch64).
@@ -2097,91 +2145,93 @@ install_remmina() {
     fi
   fi
 }
-install_remmina
+if [[ $apply_source_only -eq 0 ]]; then
+  install_remmina
 
-if [[ $with_screen_sharing -eq 1 ]]; then
-  install_package wayvnc
-  python3 "$root/scripts/groundwork-screen-share.py" configure
-  if command -v ufw >/dev/null && { [[ $updating -eq 0 ]] || ! screen_share_rule_current; }; then
-    sudo ufw "${screen_share_rule[@]}"
-    python3 "$root/scripts/groundwork-update.py" marker write ufw-screen-share-rule "${screen_share_rule[*]}"
+  if [[ $with_screen_sharing -eq 1 ]]; then
+    install_package wayvnc
+    python3 "$root/scripts/groundwork-screen-share.py" configure
+    if command -v ufw >/dev/null && { [[ $updating -eq 0 ]] || ! screen_share_rule_current; }; then
+      sudo ufw "${screen_share_rule[@]}"
+      python3 "$root/scripts/groundwork-update.py" marker write ufw-screen-share-rule "${screen_share_rule[*]}"
+    fi
+  else
+    # The rule is left in place; forget it so re-enabling sharing re-adds it.
+    python3 "$root/scripts/groundwork-update.py" marker remove ufw-screen-share-rule
   fi
-else
-  # The rule is left in place; forget it so re-enabling sharing re-adds it.
-  python3 "$root/scripts/groundwork-update.py" marker remove ufw-screen-share-rule
-fi
 
-# Stow will not replace a real file. Move conflicting files aside so this
-# works on a fresh Omarchy install and on a machine that already has them.
-pkg="$root/packages/hypr"
-while IFS= read -r -d '' file; do
-  rel=${file#"$pkg/"}
-  target="$HOME/$rel"
-  if [[ ! -e $target && ! -L $target ]]; then
-    continue
-  fi
-  if [[ -L $target ]]; then
-    current=$(readlink -f "$target" || true)
-    want=$(readlink -f "$file")
-    if [[ $current == "$want" ]]; then
+  # Stow will not replace a real file. Move conflicting files aside so this
+  # works on a fresh Omarchy install and on a machine that already has them.
+  pkg="$root/packages/hypr"
+  while IFS= read -r -d '' file; do
+    rel=${file#"$pkg/"}
+    target="$HOME/$rel"
+    if [[ ! -e $target && ! -L $target ]]; then
       continue
     fi
-  fi
-  # Same bytes as the template are this layer's file, not a foreign override.
-  # Remove the copy so stow can link the template. Do not back it up.
-  if cmp -s -- "$file" "$target"; then
-    rm -f -- "$target"
-    continue
-  fi
-  # Numbered backups preserve every previous override, even on rapid reruns.
-  mv --backup=numbered "$target" "${target}.bak-omarchy-groundwork"
-  echo "Backed up $target as ${target}.bak-omarchy-groundwork (or a numbered predecessor)."
-done < <(find "$pkg" -type f -print0)
-
-stow --dir "$root/packages" --target "$HOME" --no-folding hypr
-
-if [[ -n ${HYPRLAND_INSTANCE_SIGNATURE:-} ]]; then
-  if ! reload_output=$(hyprctl reload); then
-    printf '%s\n' "$reload_output" >&2
-    exit 1
-  fi
-  config_errors=$(hyprctl configerrors)
-  if [[ -n $config_errors ]]; then
-    printf 'Hyprland reports configuration errors after reload:\n%s\n' "$config_errors" >&2
-    echo "Resolve them before continuing. The previous input file is backed up beside input.lua." >&2
-    exit 1
-  fi
-else
-  echo "No Hyprland session detected; validate the input override on the desktop with:"
-  echo "  hyprctl reload && hyprctl configerrors"
-fi
-
-# Shared shell plugins. A failure here stays retryable and does not stop the rest of apply.
-# update-all passes --update-plugins. Configuration-only apply leaves plugin checkouts alone.
-plugin_status=0
-if [[ $update_plugins -eq 1 ]]; then
-  python3 "$root/scripts/omarchy-plugins.py" --update || plugin_status=$?
-else
-  python3 "$root/scripts/omarchy-plugins.py" || plugin_status=$?
-fi
-if [[ $plugin_status -ne 0 ]]; then
-  echo "Omarchy plugins could not be applied; rerun to retry them." >&2
-fi
-
-if [[ $with_keyd -eq 1 ]]; then
-  install_package keyd
-  if [[ $updating -eq 0 ]] || ! keyd_current; then
-    sudo mkdir -p "$(dirname "$keyd_config")"
-    if ! sudo cmp -s "$root/keyd/default.conf" "$keyd_config"; then
-      # GNU cp keeps a numbered backup of an existing config, including on reruns.
-      sudo cp --backup=numbered --remove-destination "$root/keyd/default.conf" "$keyd_config"
+    if [[ -L $target ]]; then
+      current=$(readlink -f "$target" || true)
+      want=$(readlink -f "$file")
+      if [[ $current == "$want" ]]; then
+        continue
+      fi
     fi
-    sudo systemctl enable --now keyd
-    sudo keyd reload
+    # Same bytes as the template are this layer's file, not a foreign override.
+    # Remove the copy so stow can link the template. Do not back it up.
+    if cmp -s -- "$file" "$target"; then
+      rm -f -- "$target"
+      continue
+    fi
+    # Numbered backups preserve every previous override, even on rapid reruns.
+    mv --backup=numbered "$target" "${target}.bak-omarchy-groundwork"
+    echo "Backed up $target as ${target}.bak-omarchy-groundwork (or a numbered predecessor)."
+  done < <(find "$pkg" -type f -print0)
+
+  stow --dir "$root/packages" --target "$HOME" --no-folding hypr
+
+  if [[ -n ${HYPRLAND_INSTANCE_SIGNATURE:-} ]]; then
+    if ! reload_output=$(hyprctl reload); then
+      printf '%s\n' "$reload_output" >&2
+      exit 1
+    fi
+    config_errors=$(hyprctl configerrors)
+    if [[ -n $config_errors ]]; then
+      printf 'Hyprland reports configuration errors after reload:\n%s\n' "$config_errors" >&2
+      echo "Resolve them before continuing. The previous input file is backed up beside input.lua." >&2
+      exit 1
+    fi
+  else
+    echo "No Hyprland session detected; validate the input override on the desktop with:"
+    echo "  hyprctl reload && hyprctl configerrors"
   fi
-  echo "keyd is running. A tap of Caps Lock is Escape. Holding it is Control."
-else
-  echo "Skipped keyd setup; any existing keyd configuration and service were left alone."
+
+  # Shared shell plugins. A failure here stays retryable and does not stop the rest of apply.
+  # update-all passes --update-plugins. Configuration-only apply leaves plugin checkouts alone.
+  plugin_status=0
+  if [[ $update_plugins -eq 1 ]]; then
+    python3 "$root/scripts/omarchy-plugins.py" --update || plugin_status=$?
+  else
+    python3 "$root/scripts/omarchy-plugins.py" || plugin_status=$?
+  fi
+  if [[ $plugin_status -ne 0 ]]; then
+    echo "Omarchy plugins could not be applied; rerun to retry them." >&2
+  fi
+
+  if [[ $with_keyd -eq 1 ]]; then
+    install_package keyd
+    if [[ $updating -eq 0 ]] || ! keyd_current; then
+      sudo mkdir -p "$(dirname "$keyd_config")"
+      if ! sudo cmp -s "$root/keyd/default.conf" "$keyd_config"; then
+        # GNU cp keeps a numbered backup of an existing config, including on reruns.
+        sudo cp --backup=numbered --remove-destination "$root/keyd/default.conf" "$keyd_config"
+      fi
+      sudo systemctl enable --now keyd
+      sudo keyd reload
+    fi
+    echo "keyd is running. A tap of Caps Lock is Escape. Holding it is Control."
+  else
+    echo "Skipped keyd setup; any existing keyd configuration and service were left alone."
+  fi
 fi
 
 # Opt-in Blip iMessage client (decision 0011).
@@ -2375,7 +2425,7 @@ install_blip() {
     echo "The wizard needs a person at the Mac. It is not run from this installer. See docs/imessage.md."
   fi
 }
-if [[ $with_blip -eq 1 ]]; then
+if [[ $apply_source_only -eq 0 && $with_blip -eq 1 ]]; then
   install_blip
 fi
 
@@ -2446,38 +2496,40 @@ install_local_inference() {
   echo "  python3 scripts/verify-local-inference.py download"
   echo "  python3 scripts/verify-local-inference.py run"
 }
-if [[ $with_local_inference -eq 1 ]]; then
-  install_local_inference
-fi
+if [[ $apply_source_only -eq 0 ]]; then
+  if [[ $with_local_inference -eq 1 ]]; then
+    install_local_inference
+  fi
 
-# One git-default exception (decision 0001): cap git grep at 4 threads. Agents run
-# many searches, and upstream starts one worker per core. The helper rewrites its
-# include when the text differs, and drops every stale grep-threads.gitconfig path.
-# A failure here is reported but does not stop setup.
-python3 "$root/scripts/groundwork-grep-threads.py" apply ||
-  echo "grep.threads was not set. Run groundwork-update after fixing the message above." >&2
+  # One git-default exception (decision 0001): cap git grep at 4 threads. Agents run
+  # many searches, and upstream starts one worker per core. The helper rewrites its
+  # include when the text differs, and drops every stale grep-threads.gitconfig path.
+  # A failure here is reported but does not stop setup.
+  python3 "$root/scripts/groundwork-grep-threads.py" apply ||
+    echo "grep.threads was not set. Run groundwork-update after fixing the message above." >&2
 
-# Commit identity guard (decision 0017, groundwork-core/docs/commit-identity.md). User-level
-# hooks call the pinned core script in place, are enabled only in owned repositories via includeIf,
-# and Claude Code attribution is filled in only where unset. Opt out with
-# groundwork-commit-guard off. A failure here is reported but does not stop setup.
-python3 "$root/scripts/groundwork-commit-guard.py" apply --guard "$root/core/commit-guard/commit-identity-guard.sh" ||
-  echo "The commit identity guard was not fully applied. Run groundwork-update after fixing the message above." >&2
+  # Commit identity guard (decision 0017, groundwork-core/docs/commit-identity.md). User-level
+  # hooks call the pinned core script in place, are enabled only in owned repositories via includeIf,
+  # and Claude Code attribution is filled in only where unset. Opt out with
+  # groundwork-commit-guard off. A failure here is reported but does not stop setup.
+  python3 "$root/scripts/groundwork-commit-guard.py" apply --guard "$root/core/commit-guard/commit-identity-guard.sh" ||
+    echo "The commit identity guard was not fully applied. Run groundwork-update after fixing the message above." >&2
 
-# Owner-routed GitHub HTTPS credentials and gh wrapper (issues #187, #191;
-# groundwork-core/git-credential). Calls core/git-credential/setup-github-https.sh
-# with --install-gh-wrapper ~/.local/state/omarchy/agent-accounts/bin (ahead of
-# mise installs, mise shims, ~/.local/bin, and /usr/bin on Omarchy PATH) only for
-# mapped accounts logged in to gh; skips unlogged-in accounts cleanly without
-# leaving the helper active for them or writing SSH-to-HTTPS insteadOf rewrites.
-# A failure here is reported and does not stop setup.
-python3 "$root/scripts/groundwork-git-credential.py" apply ||
-  echo "GitHub HTTPS credentials were not fully applied. Run groundwork-update after fixing the message above." >&2
+  # Owner-routed GitHub HTTPS credentials and gh wrapper (issues #187, #191;
+  # groundwork-core/git-credential). Calls core/git-credential/setup-github-https.sh
+  # with --install-gh-wrapper ~/.local/state/omarchy/agent-accounts/bin (ahead of
+  # mise installs, mise shims, ~/.local/bin, and /usr/bin on Omarchy PATH) only for
+  # mapped accounts logged in to gh; skips unlogged-in accounts cleanly without
+  # leaving the helper active for them or writing SSH-to-HTTPS insteadOf rewrites.
+  # A failure here is reported and does not stop setup.
+  python3 "$root/scripts/groundwork-git-credential.py" apply ||
+    echo "GitHub HTTPS credentials were not fully applied. Run groundwork-update after fixing the message above." >&2
 
-# Opt-in, per-user git-filter-repo for history purges. See docs/git-filter-repo.md. The helper
-# never needs root and never runs a history rewrite.
-if [[ $with_git_filter_repo -eq 1 ]]; then
-  bash "$root/scripts/install-git-filter-repo.sh"
+  # Opt-in, per-user git-filter-repo for history purges. See docs/git-filter-repo.md. The helper
+  # never needs root and never runs a history rewrite.
+  if [[ $with_git_filter_repo -eq 1 ]]; then
+    bash "$root/scripts/install-git-filter-repo.sh"
+  fi
 fi
 
 # Syncthing is a default on every Groundwork machine (groundwork-core/docs/syncthing.md).
@@ -2534,7 +2586,7 @@ install_syncthing() {
     python3 "$root/scripts/groundwork-update.py" marker remove syncthing-pending
   fi
 }
-install_syncthing
+[[ $apply_source_only -eq 0 ]] && install_syncthing
 
 # Save this run's choices before any offer, so an unanswered or interrupted
 # prompt cannot lose them. Offers below save again only when a decline changed.
@@ -2544,7 +2596,7 @@ register_choices() {
     "$declined_migrations" "$with_git_filter_repo" "$with_tmp_on_disk" "$with_easyeffects" "$with_tailscale" \
     "$with_antigravity" "$with_rex"
 }
-register_choices
+[[ $apply_source_only -eq 0 ]] && register_choices
 saved_declines=$declined_migrations
 
 # Detect and offer, never force (decision 0014). An app installed another way
@@ -2687,12 +2739,15 @@ migrate_bitwarden_to_native() {
   fi
   echo "Bitwarden now uses Omarchy's bitwarden package. Sign in again in the app. The Flatpak's data in ~/.var/app/$bitwarden_flatpak was kept."
 }
-if [[ $bitwarden_native_failed -eq 0 ]] && bitwarden_flatpak_installed && bitwarden_native_available; then
-  offer_omarchy_migration bitwarden-flatpak "Bitwarden desktop" "the user Flatpak $bitwarden_flatpak" \
-    "Omarchy's bitwarden package" \
-    "Migrating installs bitwarden with omarchy pkg add, as Omarchy's Install > Service > Bitwarden does, unless that package is already installed. It checks that the package's bitwarden-desktop command and ELF files work on this kernel, then runs flatpak --user uninstall $bitwarden_flatpak. Your vault stays in your Bitwarden account; sign in again in the new app. The Flatpak's local data in ~/.var/app/$bitwarden_flatpak is kept. To undo, run flatpak --user install flathub $bitwarden_flatpak and omarchy pkg drop bitwarden. Quit Bitwarden first." \
-    migrate_bitwarden_to_native
-fi
+apply_bitwarden_migration_step() {
+  if [[ $bitwarden_native_failed -eq 0 ]] && bitwarden_flatpak_installed && bitwarden_native_available; then
+    offer_omarchy_migration bitwarden-flatpak "Bitwarden desktop" "the user Flatpak $bitwarden_flatpak" \
+      "Omarchy's bitwarden package" \
+      "Migrating installs bitwarden with omarchy pkg add, as Omarchy's Install > Service > Bitwarden does, unless that package is already installed. It checks that the package's bitwarden-desktop command and ELF files work on this kernel, then runs flatpak --user uninstall $bitwarden_flatpak. Your vault stays in your Bitwarden account; sign in again in the new app. The Flatpak's local data in ~/.var/app/$bitwarden_flatpak is kept. To undo, run flatpak --user install flathub $bitwarden_flatpak and omarchy pkg drop bitwarden. Quit Bitwarden first." \
+      migrate_bitwarden_to_native
+  fi
+}
+[[ $apply_source_only -eq 0 ]] && apply_bitwarden_migration_step
 migrate_brave_to_omarchy() {
   if brave_package_command; then
     assess_brave
@@ -2723,54 +2778,57 @@ migrate_default_browser_to_brave() {
   fi
   echo "Brave is the default browser. $base_name stays installed. Web apps open in Brave; sign-ins that exist only in $base_name stay there. To switch back, run omarchy default browser $base_id."
 }
-if brave_installer_supports && ! brave_package_command; then
-  brave_current=
-  if brave_flatpak_installed; then
-    brave_current="the user Flatpak $brave_flatpak"
-  elif brave_foreign=$(command -v brave 2>/dev/null); then
-    brave_current="$brave_foreign, which brave-bin does not own"
-  fi
-  if [[ -n $brave_current ]] && brave_remembered brave-rejected; then
-    # Same rule as a missing Brave: a version that already failed is not installed again.
-    echo "The brave-bin version available here already failed on this $(brave_page_kib) KiB-page kernel, so it was not installed again. $(brave_default_sentence)" >&2
+apply_brave_migration_step() {
+  if brave_installer_supports && ! brave_package_command; then
     brave_current=
-  fi
-  if [[ -n $brave_current ]]; then
-    offer_omarchy_migration brave-flatpak "Brave" "$brave_current" \
-      "omarchy-install-browser brave" \
-      "Migrating runs omarchy-install-browser brave, then checks that brave-bin's ELF files and a short launch work on this kernel. $(omarchy_base_browser_name) stays installed. The Flatpak and ~/.var/app/$brave_flatpak are kept. Import bookmarks and passwords at brave://settings/importData. To undo a package this run adds, run omarchy-remove-browser brave." \
-      migrate_brave_to_omarchy
-  fi
-fi
-# Default browser (decision 0015). The first time a brave-bin passes both
-# checks on this page size, and Omarchy's shipped base browser (Chromium or
-# Google Chrome) is still the default or no default is set (groundwork-core
-# docs/browser.md), Groundwork runs omarchy default browser brave itself, unless
-# that move was declined before. After that a default the user picks is left
-# alone, and a Brave that is not the default is only offered.
-if [[ $brave_usable -eq 1 ]]; then
-  if ! command -v omarchy-default-browser >/dev/null; then
-    echo "omarchy-default-browser, which omarchy default browser runs, is missing, so Brave was not made the default. $(omarchy_base_browser_name) stays the default." >&2
-  else
-    brave_default=$(brave_current_default)
-    if [[ $brave_default == brave ]]; then
-      :
-    elif [[ $brave_first_acceptance -eq 1 ]] && (is_omarchy_base_browser "$brave_default" || [[ -z $brave_default ]]) &&
-      ! migration_declined default-browser-brave; then
-      migrate_default_browser_to_brave || true
-    else
-      brave_default=${brave_default:-nothing}
-      offer_omarchy_migration default-browser-brave "Brave" \
-        "not the default browser (the default is $brave_default)" \
-        "the default browser via omarchy default browser brave" \
-        "This runs omarchy default browser brave. $(omarchy_base_browser_name) stays installed. Web apps then open in Brave, and sign-ins that exist only in $(omarchy_base_browser_name) stay there. To undo, run omarchy default browser $(omarchy_base_browser_id). Import data at brave://settings/importData if you want it." \
-        migrate_default_browser_to_brave
+    if brave_flatpak_installed; then
+      brave_current="the user Flatpak $brave_flatpak"
+    elif brave_foreign=$(command -v brave 2>/dev/null); then
+      brave_current="$brave_foreign, which brave-bin does not own"
+    fi
+    if [[ -n $brave_current ]] && brave_remembered brave-rejected; then
+      # Same rule as a missing Brave: a version that already failed is not installed again.
+      echo "The brave-bin version available here already failed on this $(brave_page_kib) KiB-page kernel, so it was not installed again. $(brave_default_sentence)" >&2
+      brave_current=
+    fi
+    if [[ -n $brave_current ]]; then
+      offer_omarchy_migration brave-flatpak "Brave" "$brave_current" \
+        "omarchy-install-browser brave" \
+        "Migrating runs omarchy-install-browser brave, then checks that brave-bin's ELF files and a short launch work on this kernel. $(omarchy_base_browser_name) stays installed. The Flatpak and ~/.var/app/$brave_flatpak are kept. Import bookmarks and passwords at brave://settings/importData. To undo a package this run adds, run omarchy-remove-browser brave." \
+        migrate_brave_to_omarchy
     fi
   fi
-fi
-if [[ $brave_first_acceptance -eq 1 && $brave_usable -eq 1 ]]; then
-  python3 "$root/scripts/groundwork-update.py" accept-brave >/dev/null
-fi
+  # Default browser (decision 0015). The first time a brave-bin passes both
+  # checks on this page size, and Omarchy's shipped base browser (Chromium or
+  # Google Chrome) is still the default or no default is set (groundwork-core
+  # docs/browser.md), Groundwork runs omarchy default browser brave itself, unless
+  # that move was declined before. After that a default the user picks is left
+  # alone, and a Brave that is not the default is only offered.
+  if [[ $brave_usable -eq 1 ]]; then
+    if ! command -v omarchy-default-browser >/dev/null; then
+      echo "omarchy-default-browser, which omarchy default browser runs, is missing, so Brave was not made the default. $(omarchy_base_browser_name) stays the default." >&2
+    else
+      brave_default=$(brave_current_default)
+      if [[ $brave_default == brave ]]; then
+        :
+      elif [[ $brave_first_acceptance -eq 1 ]] && (is_omarchy_base_browser "$brave_default" || [[ -z $brave_default ]]) &&
+        ! migration_declined default-browser-brave; then
+        migrate_default_browser_to_brave || true
+      else
+        brave_default=${brave_default:-nothing}
+        offer_omarchy_migration default-browser-brave "Brave" \
+          "not the default browser (the default is $brave_default)" \
+          "the default browser via omarchy default browser brave" \
+          "This runs omarchy default browser brave. $(omarchy_base_browser_name) stays installed. Web apps then open in Brave, and sign-ins that exist only in $(omarchy_base_browser_name) stay there. To undo, run omarchy default browser $(omarchy_base_browser_id). Import data at brave://settings/importData if you want it." \
+          migrate_default_browser_to_brave
+      fi
+    fi
+  fi
+  if [[ $brave_first_acceptance -eq 1 && $brave_usable -eq 1 ]]; then
+    python3 "$root/scripts/groundwork-update.py" accept-brave >/dev/null
+  fi
+}
+[[ $apply_source_only -eq 0 ]] && apply_brave_migration_step
 # T3 Code (decision 0020, id t3-cli). The bun CLI from t3.codes/install.sh
 # moves to Omarchy's installer with consent, or on its own in the one case
 # below, and never while T3 Code or that CLI runs. ~/.t3, ~/.config/t3code*,
@@ -2917,32 +2975,44 @@ keep_standalone_t3_cli() {
   remember_migration_decline t3-cli
   echo "Saved t3-cli as declined, so setup and update-all keep $t3_link on the standalone CLI. To move to the app's CLI later, run: $(printf 'cd %q && ./install.sh --migrate-to-omarchy-installers' "$root")"
 }
-[[ $keep_standalone_t3 -eq 0 ]] || keep_standalone_t3_cli || true
-t3_auto_status=1
-if t3_cli_installed; then
-  auto_switch_t3_cli || t3_auto_status=$?
-  [[ $t3_auto_status -ne 0 ]] || migration_offered=1
+apply_t3_migration_step() {
+  [[ $keep_standalone_t3 -eq 0 ]] || keep_standalone_t3_cli || true
+  t3_auto_status=1
+  if t3_cli_installed; then
+    auto_switch_t3_cli || t3_auto_status=$?
+    [[ $t3_auto_status -ne 0 ]] || migration_offered=1
+  fi
+  if [[ $t3_auto_status -eq 1 ]] && t3_cli_installed && command -v omarchy-install-ai-t3-code >/dev/null; then
+    offer_omarchy_migration t3-cli "T3 Code" "the standalone t3 CLI from t3.codes/install.sh ($t3_link -> $(readlink "$t3_link"))" \
+      "omarchy-install-ai-t3-code nightly, the T3 Code app with its bundled t3" \
+      "Migrating points $t3_link at the app's own CLI, $t3_app_cli, as Omarchy's installer does. When the T3 Code app is missing, it first runs omarchy-install-ai-t3-code nightly --no-launch and checks that build on this kernel. An installed app is not reinstalled. $t3_home (threads, settings, theme, and the old CLI builds), ~/.config/t3code*, and ~/.cache/t3code-updater are kept. To undo, run ./install.sh --keep-standalone-t3. Quit T3 Code and its t3 CLI first." \
+      migrate_t3_cli_to_omarchy
+  fi
+}
+save_declined_migrations() {
+  if [[ $declined_migrations != "$saved_declines" ]]; then
+    register_choices
+    saved_declines=$declined_migrations
+  fi
+}
+apply_cursor_notice_step() {
+  # Cursor is detect-only. On current Omarchy the cursor-bin package is Omarchy's
+  # method; a cursor command that no package owns is reported and never removed.
+  cursor_command=$(command -v cursor || true)
+  if [[ -n $cursor_command ]] && ! command -v omarchy-install-cursor >/dev/null && command -v pacman >/dev/null &&
+    pacman -Si cursor-bin >/dev/null 2>&1 && ! pacman -Qo "$cursor_command" >/dev/null 2>&1; then
+    echo "Cursor is installed as $cursor_command, which no pacman package owns; Omarchy's preferred method is the cursor-bin package (omarchy pkg add cursor-bin). This move is manual and is not done for you; see Cursor in docs/apps.md."
+  fi
+}
+if [[ $apply_source_only -eq 1 ]]; then
+  return 0
 fi
-if [[ $t3_auto_status -eq 1 ]] && t3_cli_installed && command -v omarchy-install-ai-t3-code >/dev/null; then
-  offer_omarchy_migration t3-cli "T3 Code" "the standalone t3 CLI from t3.codes/install.sh ($t3_link -> $(readlink "$t3_link"))" \
-    "omarchy-install-ai-t3-code nightly, the T3 Code app with its bundled t3" \
-    "Migrating points $t3_link at the app's own CLI, $t3_app_cli, as Omarchy's installer does. When the T3 Code app is missing, it first runs omarchy-install-ai-t3-code nightly --no-launch and checks that build on this kernel. An installed app is not reinstalled. $t3_home (threads, settings, theme, and the old CLI builds), ~/.config/t3code*, and ~/.cache/t3code-updater are kept. To undo, run ./install.sh --keep-standalone-t3. Quit T3 Code and its t3 CLI first." \
-    migrate_t3_cli_to_omarchy
-fi
+apply_t3_migration_step
 # Save a decline before publishing policy. A symlink refusal exits, and the no
 # from this run has to already be in omarchy.json.
-if [[ $declined_migrations != "$saved_declines" ]]; then
-  register_choices
-  saved_declines=$declined_migrations
-fi
+save_declined_migrations
 publish_brave_policy
-# Cursor is detect-only. On current Omarchy the cursor-bin package is Omarchy's
-# method; a cursor command that no package owns is reported and never removed.
-cursor_command=$(command -v cursor || true)
-if [[ -n $cursor_command ]] && ! command -v omarchy-install-cursor >/dev/null && command -v pacman >/dev/null &&
-  pacman -Si cursor-bin >/dev/null 2>&1 && ! pacman -Qo "$cursor_command" >/dev/null 2>&1; then
-  echo "Cursor is installed as $cursor_command, which no pacman package owns; Omarchy's preferred method is the cursor-bin package (omarchy pkg add cursor-bin). This move is manual and is not done for you; see Cursor in docs/apps.md."
-fi
+apply_cursor_notice_step
 if [[ $migrate_requested -eq 1 && $migration_offered -eq 0 ]]; then
   echo "No app has a migration this layer can run. Nothing was migrated."
 fi
