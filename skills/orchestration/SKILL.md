@@ -34,6 +34,9 @@ local runtimes.
 - `/tmp`, `/private/tmp`, and detached worktrees are **proof-only** (packing,
   fixtures, validation)—never implementation roots. Reimplement fixes discovered
   there in the writable lane.
+- Contain scratch artifacts in the workspace's gitignored scratch path or one
+  task-scoped scratch directory—never scattered top-level files under shared
+  scratch roots or `/tmp`.
 - Never stash, reset, overwrite, or delete dirty owner state. Report occupied
   or dirty paths and stop if owner and agent edits cannot be separated cleanly.
 - Linked worktrees share `.git/config`; do not assume `git config` is
@@ -82,7 +85,8 @@ state or wake finished workers. Record decisions on the owning issue or PR.
   stacked or sequenced, never raced in parallel.
 - When a lane closes: **settle its T3 thread** and **clean `.t3/scratch`**
   (removing only run-owned scratch files after confirming no unique work is
-  uncommitted).
+  uncommitted). Post-merge teardown removes task-scoped scratch directories
+  once retained proof or review artifacts are no longer needed.
 - **Primary `main` auto-fast-forward:** After merges and before spawning waves,
   auto-fast-forward clean, 0-ahead primary `main` checkouts
   (`git merge --ff-only origin/main`, plus `git submodule update --init` where
