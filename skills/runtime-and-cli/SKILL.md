@@ -10,9 +10,13 @@ description: Governs bounded CLI/process-group deadlines, terminal UX, portable 
 - Bound every finite operation: cumulative deadline (retries without a
   cumulative deadline are unbounded), concurrency, memory, disk, output bytes,
   and pagination.
-- Cancellation owns the entire child process group, escalates cleanly to
-  `SIGKILL` after a bounded grace period, preserves the first authoritative
-  failure status, and cleans only run-owned resources.
+- Cancellation and timeout teardown own the entire child process group—never
+  just the direct child PID. On POSIX, spawn managed subprocesses detached in
+  their own process group and reap timed-out or cancelled groups via `-pgid`
+  (`SIGSTOP` -> `SIGKILL` on `-pgid` after any bounded grace period, so
+  timed-out commands cannot fork during teardown or leave `PPID=1` background
+  orphans). Preserve the first authoritative failure status and clean only
+  run-owned resources.
 - Distinguish hard deadlines, stall thresholds, performance budgets, and outer
   CI timeouts; handle each explicitly.
 

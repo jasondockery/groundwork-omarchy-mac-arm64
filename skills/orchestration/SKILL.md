@@ -52,6 +52,24 @@ Give each maker a self-contained brief (it does not inherit coordinator history)
   cross-model on personal non-Bedrock accounts; optimize cost to accepted
   result).
 
+Model, effort, and quota routing (concrete dated recipes live in consumer
+developer guides, never in shared rules):
+- **Plans before metered routes:** within each model family, rank flat-rate
+  subscription/plan providers ahead of metered API or cloud-token routes. Keep
+  each developer's plan/account availability in gitignored local config, never
+  in committed files.
+- **Explicit effort, `medium` by default:** makers, coordinators, advisory, and
+  standard review roles run at `medium`; mechanical proof/verify runners at
+  `low`. Always pass the effort parameter explicitly—provider catalog defaults
+  may silently be `high` or `low`. Never run makers or parallel fan-out waves
+  at `high` or above; reserve `high` for High-risk trust-root reviews and
+  single-item stall reruns.
+- **Premium tiers are opt-in:** select a premium-tier model only on an explicit
+  per-item owner request; never by default, role mapping, or fallback.
+- **Protect tighter quota pools:** lead broad fan-out, fast, and proof/verify
+  work with higher-quota plan pools; keep reserve or tighter pools for explicit
+  requests or targeted cross-model review.
+
 Supervise via native completion events or bounded waits—never poll unchanged
 state or wake finished workers. Record decisions on the owning issue or PR.
 
@@ -65,6 +83,22 @@ state or wake finished workers. Record decisions on the owning issue or PR.
 - When a lane closes: **settle its T3 thread** and **clean `.t3/scratch`**
   (removing only run-owned scratch files after confirming no unique work is
   uncommitted).
+- **Primary `main` auto-fast-forward:** After merges and before spawning waves,
+  auto-fast-forward clean, 0-ahead primary `main` checkouts
+  (`git merge --ff-only origin/main`, plus `git submodule update --init` where
+  applicable) so worktree-isolated subagents never branch from stale `main`.
+  Never touch dirty, ahead, or non-`main` checkouts.
+- **Worktree, submodule, and orphan cleanup:** Scan physical worktree
+  directories on disk (e.g., `~/.t3/worktrees/<repo>` and
+  `~/worktrees/<repo>`), not only `git worktree list`, so unregistered orphan
+  shells are caught. For settled/merged worktrees, verify before removal:
+  (1) `git status --porcelain` is empty in both the superproject and submodules
+  (`git submodule foreach --quiet 'test -z "$(git status --porcelain)"'`),
+  (2) zero unpushed commits, and (3) zero live PIDs have `cwd` inside `<wt>`.
+  Then run `git worktree remove --force <wt>` (plain `git worktree remove`
+  always refuses initialized submodule worktrees; remove verified unregistered
+  orphan shells on disk), assert `[ ! -e "<wt>" ]`, and delete merged `t3/*`
+  local branches.
 
 ## 5. Concurrent runtimes
 

@@ -37,8 +37,10 @@ architecture stay in the owning repository.
 - Every finite operation carries an explicit bound: cumulative deadline (retries
   without a cumulative deadline are unbounded), concurrency, memory, disk,
   output size, and pagination.
-- Cancellation owns the entire child process group, escalates cleanly to
-  `SIGKILL`, preserves the first authoritative failure status, and cleans only
+- Cancellation and timeout teardown own the entire child process group—never
+  just the direct child PID—escalating on POSIX via `SIGSTOP` then `SIGKILL`
+  to `-pgid` so timed-out commands cannot leave `PPID=1` background orphans,
+  while preserving the first authoritative failure status and cleaning only
   run-owned resources.
 - Terminal programs decide prompt mode before the first prompt: `--no-input`
   and non-TTY runs never hang. Destructive actions default to no; `--yes`
@@ -96,8 +98,16 @@ architecture stay in the owning repository.
 - **One writer per worktree/branch.** Subagents and T3 delegates are encouraged
   when isolated in separate worktrees outside `/tmp` or when read-only.
 - Orchestrators run cumulative `git merge-tree --write-tree` across parallel
-  PRs before batch-merging. Settle T3 threads and clean `.t3/scratch` when a
-  lane closes.
+  PRs before batch-merging. After merges and before spawning waves,
+  auto-fast-forward clean, 0-ahead primary `main` checkouts
+  (`git merge --ff-only origin/main`, plus `git submodule update --init` where
+  applicable); never touch dirty, ahead, or non-`main` checkouts.
+- When a lane closes, settle T3 threads, clean `.t3/scratch`, and scan physical
+  worktree directories on disk (not only `git worktree list`) to catch
+  unregistered orphan shells. Before `git worktree remove --force <wt>`, verify
+  clean superproject and submodule status, zero unpushed commits, and zero live
+  PIDs with `cwd` inside `<wt>`, assert `[ ! -e "<wt>" ]`, and delete merged
+  lane branches.
 - Automated runs own isolated runtime identities (ports, sockets, temp/state
   roots, containers) and never depend on ambient ports or stopping unrelated
   work. `/tmp` and detached worktrees are proof-only, never implementation roots.
