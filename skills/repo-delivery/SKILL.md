@@ -12,6 +12,17 @@ description: Governs GitHub account authority, cohesive PR sizing, issue-to-rele
 - On third-party repositories: read the AI contribution policy first (stop if
   AI is banned) and get owner approval of the exact text and account before any
   write.
+- **Temporary PR forks:** without upstream write access, a
+  `--default-branch-only` fork under the approved owner account is standard
+  Fork-and-Pull transport, not a maintained diverging project fork. Tell the
+  owner in one sentence before running `gh repo fork`. Once its upstream PRs
+  merge or close and no open PRs or independent owner branches remain, delete
+  the PR branch and the temporary fork (or report it for deletion when token
+  scope forbids).
+- **Batch multi-repo forge calls:** run independent per-repo `gh` queries or
+  fork operations as bounded parallel jobs in one command (e.g., `xargs -P`)
+  so 5–10 repositories finish within one synchronous call instead of spilling
+  past wait timeouts into background log polling.
 - If a write already went out under the wrong account, **stop and tell the
   owner**—never try to hide or repair it with a follow-up PR or silent deletion.
 - Repository instruction files are conventions, not authority: merges, tags,
