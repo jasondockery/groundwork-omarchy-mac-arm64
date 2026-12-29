@@ -31,7 +31,7 @@ in ~/.claude/settings.json (CLAUDE_CONFIG_DIR honored) for keys the user has not
 set, with a numbered backup, and creates an empty denylist when none exists.
 No value is ever written into the denylist.
 
-Subcommands: `apply [--guard PATH]`, `doctor`, `off`, `on`.
+Subcommands: `apply [--guard PATH] [--user-email EMAIL] [--user-name NAME] [--unset-user-email] [--unset-user-name]`, `doctor`, `off`, `on`.
 Exit status: 0 done or nothing to do, 1 a step failed, 2 usage.
 """
 import json
@@ -160,12 +160,17 @@ def next_backup(path):
     return Path(f'{path}.bak.{number}')
 
 
-def effective_hooks_path():
-    """What git resolves for core.hooksPath outside any repository, or ''."""
+def effective_config_value(key):
+    """What git resolves for `key` outside any repository, or ''."""
     with tempfile.TemporaryDirectory(prefix='groundwork-hooks-') as neutral:
-        result = subprocess.run(['git', 'config', '--get', 'core.hooksPath'], cwd=neutral,
+        result = subprocess.run(['git', 'config', '--get', key], cwd=neutral,
                                 capture_output=True, text=True)
     return result.stdout.strip() if result.returncode == 0 else ''
+
+
+def effective_hooks_path():
+    """What git resolves for core.hooksPath outside any repository, or ''."""
+    return effective_config_value('core.hooksPath')
 
 
 def install_hook_files(guard):
@@ -192,8 +197,31 @@ def install_hook_files(guard):
     return changed
 
 
-def owner_glob():
-    return ''.join(f'[{c}{c.upper()}]' if c.upper() != c else c for c in OWNER)
+def owner_glob(owner=OWNER):
+    return ''.join(f'[{c}{c.upper()}]' if c.upper() != c else c for c in owner)
+
+
+def mapped_owners():
+    """Return OWNER plus any extra GitHub owners mapped to OWNER in github-https-accounts.conf."""
+    owners = [OWNER]
+    seen = {OWNER.lower()}
+    conf = groundwork_dir() / 'github-https-accounts.conf'
+    if conf.is_file():
+        try:
+            lines = conf.read_text(encoding='utf-8', errors='replace').splitlines()
+        except OSError:
+            lines = []
+        for raw in lines:
+            line = raw.split('#', 1)[0].strip()
+            if '=' not in line:
+                continue
+            owner, account = (part.strip() for part in line.split('=', 1))
+            if (account.lower() == OWNER.lower()
+                    and re.match(r'^[A-Za-z][A-Za-z0-9-]*$', owner)
+                    and owner.lower() not in seen):
+                seen.add(owner.lower())
+                owners.append(owner)
+    return owners
 
 
 def include_keys(guard):
@@ -203,14 +231,18 @@ def include_keys(guard):
     pin without it never installs a partial scope.
     """
     path = Path(guard).resolve().parent / 'owner-remote-patterns'
-    glob = owner_glob()
-    keys = []
+    patterns = []
     for line in path.read_text().splitlines():
         line = re.sub(r'\s+#.*$', '', line.strip())
         if line and not line.startswith('#') and '<owner>' in line:
-            keys.append(f"includeIf.hasconfig:remote.*.url:{line.replace('<owner>', glob)}.path")
-    if not keys:
+            patterns.append(line)
+    if not patterns:
         raise OSError(f'no <owner> patterns in {path}; the core pin is too old (needs v0.10.0 or newer)')
+    keys = []
+    for owner in mapped_owners():
+        glob = owner_glob(owner)
+        for pattern in patterns:
+            keys.append(f"includeIf.hasconfig:remote.*.url:{pattern.replace('<owner>', glob)}.path")
     return keys
 
 
@@ -230,15 +262,162 @@ def config_value(file, key):
     return result.stdout.strip() if result.returncode == 0 else ''
 
 
-def set_hooks_path(keys):
-    """Scope core.hooksPath to repositories with an owned GitHub remote."""
+def config_values(file, key):
+    if not file.is_file():
+        return []
+    result = subprocess.run(['git', 'config', '--file', str(file), '--get-all', key],
+                            capture_output=True, text=True)
+    return result.stdout.splitlines() if result.returncode == 0 else []
+
+
+def same_path(a, b):
+    try:
+        return a.exists() and b.exists() and os.path.samefile(a, b)
+    except OSError:
+        return False
+
+
+def global_config_files():
+    """Return global git config files in Git's effective evaluation order."""
+    explicit = os.environ.get('GIT_CONFIG_GLOBAL')
+    if explicit:
+        return [Path(explicit)]
+    xdg_cfg = config_home() / 'git' / 'config'
+    home_cfg = home() / '.gitconfig'
+    if same_path(xdg_cfg, home_cfg):
+        return [home_cfg]
+    return [xdg_cfg, home_cfg]
+
+
+def git_config_target(has_user_identity=False):
+    """Config file where includeIf entries are written.
+
+    Uses GIT_CONFIG_GLOBAL when set; otherwise prefers ~/.gitconfig when it
+    already exists so Groundwork includeIf entries are evaluated after any
+    [user] settings in ~/.gitconfig; otherwise uses XDG git config.
+    """
+    explicit = os.environ.get('GIT_CONFIG_GLOBAL')
+    if explicit:
+        return Path(explicit)
+    home_cfg = home() / '.gitconfig'
+    if home_cfg.is_file():
+        return home_cfg
+    return config_home() / 'git' / 'config'
+
+
+def inactive_global_configs(target):
+    """Return global git config files other than the active target."""
+    return [cfg for cfg in global_config_files()
+            if cfg != target and not same_path(cfg, target)]
+
+
+def canonical_key(key):
+    """Lowercase section and variable name while preserving subsection case."""
+    parts = key.split('.')
+    if len(parts) >= 2:
+        parts[0] = parts[0].lower()
+        parts[-1] = parts[-1].lower()
+    return '.'.join(parts)
+
+
+def config_entries(file):
+    """Return [(key, value), ...] in config order for `file`."""
+    if not file.is_file():
+        return []
+    result = subprocess.run(['git', 'config', '--file', str(file), '--null', '--list'],
+                            capture_output=True, text=True)
+    if result.returncode != 0:
+        return []
+    entries = []
+    for item in result.stdout.split('\0'):
+        if not item:
+            continue
+        if '\n' in item:
+            key, value = item.split('\n', 1)
+        else:
+            key, value = item, ''
+        entries.append((key, value))
+    return entries
+
+
+def groundwork_include_keys(file, include_path):
+    """Return unique includeIf.*.path keys in `file` pointing to `include_path`."""
+    include_str = str(include_path)
+    seen = []
+    seen_set = set()
+    for key, value in config_entries(file):
+        if key.startswith('includeif.') and key.endswith('.path') and value == include_str:
+            if key not in seen_set:
+                seen_set.add(key)
+                seen.append(key)
+    return seen
+
+
+def has_misordered_includeif(files, include_path):
+    """Return True if user.name, user.email, or core.hooksPath appears after a Groundwork includeIf."""
+    include_str = str(include_path)
+    seen_gw = False
+    for cfg in files:
+        for key, value in config_entries(cfg):
+            if key.startswith('includeif.') and key.endswith('.path') and value == include_str:
+                seen_gw = True
+            elif seen_gw and key in ('user.name', 'user.email', 'core.hookspath'):
+                return True
+    return False
+
+
+def unset_include_key(file, key, include_path):
+    """Unset `key` entries pointing to `include_path` in `file`."""
+    subprocess.run(
+        ['git', 'config', '--file', str(file), '--fixed-value', '--unset-all', key, str(include_path)],
+        check=True,
+    )
+
+
+def render_include_config(hooks, user_email='', user_name=''):
+    """Render commit-guard.gitconfig content with core.hooksPath and optional [user] identity."""
+    if not user_email and not user_name:
+        return f'[core]\n\thooksPath = {hooks}\n'
+    with tempfile.TemporaryDirectory(prefix='groundwork-gitconfig-') as tmpdir:
+        tmp = Path(tmpdir) / 'commit-guard.gitconfig'
+        subprocess.run(['git', 'config', '--file', str(tmp), 'core.hooksPath', hooks], check=True)
+        if user_name:
+            subprocess.run(['git', 'config', '--file', str(tmp), 'user.name', user_name], check=True)
+        if user_email:
+            subprocess.run(['git', 'config', '--file', str(tmp), 'user.email', user_email], check=True)
+        return tmp.read_text(encoding='utf-8')
+
+
+def resolve_scoped_identity(include, user_email=None, user_name=None):
+    """Resolve personal [user] email/name for commit-guard.gitconfig.
+
+    Explicit CLI args (including '' to clear) or GROUNDWORK_COMMIT_EMAIL/NAME take
+    precedence; otherwise preserve any user.email / user.name already configured in
+    commit-guard.gitconfig. When global user.email already matches the requested
+    env email and no prior scoped email exists, nothing extra is written.
+    """
+    existing_email = config_value(include, 'user.email') if include.is_file() else ''
+    existing_name = config_value(include, 'user.name') if include.is_file() else ''
+    env_email = os.environ.get('GROUNDWORK_COMMIT_EMAIL', '').strip()
+    env_name = os.environ.get('GROUNDWORK_COMMIT_NAME', '').strip()
+    email = user_email if user_email is not None else (env_email or existing_email)
+    name = user_name if user_name is not None else (env_name or existing_name)
+    if email and not existing_email and user_email is None:
+        global_email = effective_config_value('user.email')
+        if global_email and global_email.lower() == email.lower():
+            email = ''
+    return email, name
+
+
+def set_hooks_path(keys, user_email=None, user_name=None):
+    """Scope core.hooksPath (and optional personal [user] identity) to owned repositories."""
     hooks = str(hooks_dir())
-    target = config_home() / 'git' / 'config'
+    xdg_target = config_home() / 'git' / 'config'
     include = groundwork_dir() / 'commit-guard.gitconfig'
     changed = False
     # Undo a global hooksPath an earlier version of this installer wrote.
-    if target.is_file() and config_value(target, 'core.hooksPath') == hooks:
-        subprocess.run(['git', 'config', '--file', str(target), '--unset', 'core.hooksPath'], check=True)
+    if xdg_target.is_file() and config_value(xdg_target, 'core.hooksPath') == hooks:
+        subprocess.run(['git', 'config', '--file', str(xdg_target), '--unset', 'core.hooksPath'], check=True)
         changed = True
     version = git_version()
     current = effective_hooks_path()
@@ -250,15 +429,30 @@ def set_hooks_path(keys):
         say(f'core.hooksPath is already set to {current}; left alone, so the guard hooks are not active. '
             f'Chain {hooks}/commit-msg and {hooks}/pre-push from it to use them.')
         return changed
-    text = f'[core]\n\thooksPath = {hooks}\n'
+    scoped_email, scoped_name = resolve_scoped_identity(include, user_email=user_email, user_name=user_name)
+    text = render_include_config(hooks, user_email=scoped_email, user_name=scoped_name)
     if not include.is_file() or include.read_text() != text:
         write_atomic(include, text, 0o644)
         changed = True
-    target.parent.mkdir(parents=True, exist_ok=True)
-    for key in keys:
-        if config_value(target, key) != str(include):
-            subprocess.run(['git', 'config', '--file', str(target), key, str(include)], check=True)
+    target = git_config_target(has_user_identity=bool(scoped_email or scoped_name))
+    # Prune stale Groundwork includeIf entries from any inactive global config file.
+    for inactive in inactive_global_configs(target):
+        for ekey in groundwork_include_keys(inactive, include):
+            unset_include_key(inactive, ekey, include)
             changed = True
+    target.parent.mkdir(parents=True, exist_ok=True)
+    include_str = str(include)
+    desired_set = {canonical_key(k) for k in keys}
+    existing_gw = groundwork_include_keys(target, include)
+    stale_in_target = [k for k in existing_gw if k not in desired_set]
+    missing_or_mismatched = any(config_values(target, key) != [include_str] for key in keys)
+    misordered = has_misordered_includeif([target], include)
+    if stale_in_target or missing_or_mismatched or misordered:
+        for ekey in existing_gw:
+            unset_include_key(target, ekey, include)
+        for key in keys:
+            subprocess.run(['git', 'config', '--file', str(target), '--replace-all', key, include_str], check=True)
+        changed = True
     return changed
 
 
@@ -304,7 +498,7 @@ def merge_attribution():
     return True
 
 
-def apply(guard):
+def apply(guard, user_email=None, user_name=None):
     if off_flag().exists():
         say(f'opted out ({off_flag()} exists); nothing installed or changed.')
         return 0
@@ -314,7 +508,7 @@ def apply(guard):
     try:
         keys = include_keys(guard)  # before any write, so a bad pin leaves nothing behind
         changed = install_hook_files(guard)
-        changed = set_hooks_path(keys) or changed
+        changed = set_hooks_path(keys, user_email=user_email, user_name=user_name) or changed
         changed = ensure_denylist() or changed
         changed = merge_attribution() or changed
     except (OSError, subprocess.CalledProcessError) as error:
@@ -353,6 +547,7 @@ def bypassing_repos(limit=200):
 
 def doctor():
     print('Commit identity guard')
+    rc = 0
     guard = hooks_dir() / 'commit-identity-guard.sh'
     if off_flag().exists():
         print(f'  note  opted out: {off_flag()} exists, so the hooks skip the guard. Run: groundwork-commit-guard on')
@@ -360,22 +555,58 @@ def doctor():
         print(f'  warn  not installed at {guard}; run groundwork-update.')
         return 0
     current = effective_hooks_path()
-    target = config_home() / 'git' / 'config'
+    include = groundwork_dir() / 'commit-guard.gitconfig'
+    scoped_email = config_value(include, 'user.email') if include.is_file() else ''
+    scoped_name = config_value(include, 'user.name') if include.is_file() else ''
+    active_target = git_config_target(has_user_identity=bool(scoped_email or scoped_name))
+    stale_active = []
+    stale_inactive = []
+    misordered = False
     try:
-        scoped = (groundwork_dir() / 'commit-guard.gitconfig').is_file() and all(
-            config_value(target, key) for key in include_keys(guard))
+        keys = include_keys(guard)
+        desired_set = {canonical_key(k) for k in keys}
+        include_str = str(include)
+        scoped = (
+            include.is_file()
+            and active_target.is_file()
+            and all(config_values(active_target, key) == [include_str] for key in keys)
+        )
+        stale_active = [k for k in groundwork_include_keys(active_target, include) if k not in desired_set]
+        for cfg in inactive_global_configs(active_target):
+            for k in groundwork_include_keys(cfg, include):
+                stale_inactive.append((cfg, k))
+        misordered = has_misordered_includeif(global_config_files(), include)
     except OSError as error:
         print(f'  warn  cannot read the owned-remote patterns ({error}); run groundwork-update.')
         scoped = None
+        rc = 1
     if current:
         print(f'  warn  core.hooksPath is {current} for every repository, so the guard hooks are not scoped or active; '
               f'chain {hooks_dir()}/commit-msg and {hooks_dir()}/pre-push from it.')
-    elif scoped:
+    elif scoped and not misordered:
         print('  ok    hooks apply to repositories with a github.com remote owned by this user; '
               'other repositories are untouched')
+        if scoped_email:
+            print(f'  ok    scoped personal user.email is set in {include}')
+        if scoped_name:
+            print(f'  ok    scoped personal user.name is set in {include}')
+    elif scoped and misordered:
+        print('  fail  [user] or core.hooksPath appears after Groundwork includeIf in effective global git config; '
+              'run groundwork-update.')
+        rc = 1
     elif scoped is not None:
         print('  warn  the owned-repository hook scope is not set up (needs git 2.36 or newer); '
               'run groundwork-update.')
+        rc = 1
+        if misordered:
+            print('  fail  [user] or core.hooksPath appears after Groundwork includeIf in effective global git config; '
+                  'run groundwork-update.')
+    for k in stale_active:
+        print(f'  fail  stale Groundwork includeIf entry in {active_target}: {k}')
+        rc = 1
+    for cfg, k in stale_inactive:
+        print(f'  fail  stale Groundwork includeIf entry in {cfg}: {k}')
+        rc = 1
     print('  note  not guarded: a push straight to an owned URL from a repository with no owned remote, '
           'and owned repositories with their own core.hooksPath (husky, lefthook), and remote URLs with userinfo (https://user@github.com/...).')
     for repo in bypassing_repos():
@@ -383,7 +614,7 @@ def doctor():
     result = subprocess.run([str(guard), 'doctor'], capture_output=True, text=True)
     for line in (result.stdout + result.stderr).splitlines():
         print('  ' + line)
-    return 0
+    return rc
 
 
 def set_opt_out(enabled):
@@ -410,11 +641,52 @@ def install_command():
     write_atomic(target, content, 0o755)
 
 
+def parse_apply_args(args):
+    """Parse `apply [--guard PATH] [--user-email EMAIL] [--user-name NAME] [--unset-user-email] [--unset-user-name]` or return None."""
+    guard = Path(__file__).resolve().parents[1] / 'core/commit-guard/commit-identity-guard.sh'
+    user_email = None
+    user_name = None
+    idx = 1
+    while idx < len(args):
+        flag = args[idx]
+        if flag == '--unset-user-email':
+            user_email = ''
+            idx += 1
+            continue
+        if flag == '--unset-user-name':
+            user_name = ''
+            idx += 1
+            continue
+        if flag not in ('--guard', '--user-email', '--user-name') or idx + 1 >= len(args):
+            return None
+        value = args[idx + 1]
+        if '\n' in value or '\r' in value:
+            return None
+        if flag == '--guard':
+            guard = Path(value)
+        elif flag == '--user-email':
+            if value != '' and not value.strip():
+                return None
+            user_email = value.strip()
+        elif flag == '--user-name':
+            if value != '' and not value.strip():
+                return None
+            user_name = value.strip()
+        idx += 2
+    return guard, user_email, user_name
+
+
 def main(argv):
+    usage = (f'usage: {Path(argv[0]).name} apply [--guard PATH] [--user-email EMAIL] [--user-name NAME] '
+             '[--unset-user-email] [--unset-user-name] | doctor | off | on')
     args = argv[1:]
-    if args[:1] == ['apply'] and len(args) in (1, 3) and (len(args) == 1 or args[1] == '--guard'):
-        guard = Path(args[2]) if len(args) == 3 else Path(__file__).resolve().parents[1] / 'core/commit-guard/commit-identity-guard.sh'
-        status = apply(guard)
+    if args[:1] == ['apply']:
+        parsed = parse_apply_args(args)
+        if parsed is None:
+            print(usage, file=sys.stderr)
+            return 2
+        guard, user_email, user_name = parsed
+        status = apply(guard, user_email=user_email, user_name=user_name)
         if status == 0:
             try:
                 install_command()
@@ -428,7 +700,7 @@ def main(argv):
         return set_opt_out(True)
     if args == ['on']:
         return set_opt_out(False)
-    print(f'usage: {Path(argv[0]).name} apply [--guard PATH] | doctor | off | on', file=sys.stderr)
+    print(usage, file=sys.stderr)
     return 2
 
 

@@ -21,7 +21,7 @@ class PreferenceTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix='groundwork-easyeffects-')
         self.addCleanup(temporary.cleanup)
-        self.config = Path(temporary.name) / 'omarchy.json'
+        self.config = Path(temporary.name).resolve() / 'omarchy.json'
         self.patch = patch.object(updater, 'CONFIG', self.config)
         self.patch.start()
         self.addCleanup(self.patch.stop)

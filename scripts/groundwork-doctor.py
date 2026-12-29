@@ -49,6 +49,12 @@ Checks:
               one. A checkout without the storage helper reports that gap.
               Nothing here enables discards, starts a timer, or sets a property.
               --help and bad usage do not need either helper.
+  host health read-only warnings for kernel log floods (>10/min in the last
+              10 minutes), /tmp top-level entry buildup (>100,000 entries,
+              bounded scan), failed systemd --user units, unpackaged
+              /usr/local/bin/asahi-fanctl, and stray git checkouts/worktrees
+              under ~/.cache. Each probe skips gracefully when its host tool or
+              subsystem is unavailable.
 
 --brief prints only problems, one line each, and nothing when every check
 passes. update-all runs it that way, after the update, next to its other reports.
@@ -57,6 +63,7 @@ Exit status: 0 when every check passes (or with --brief), 1 when a check
 fails, 2 for bad usage.
 """
 import argparse
+from collections import Counter
 import importlib.util
 import json
 import os
@@ -90,6 +97,17 @@ T3_INDEXEDDB_WARN_BYTES = 512 * 1024 * 1024
 REMMINA_VNC_PLUGIN = Path('usr/lib/remmina/plugins/remmina-plugin-vnc.so')
 REMMINA_VNC_LIB_DIR = Path('usr/lib')
 REMMINA_VNC_LIB_GLOB = 'libvncclient.so*'
+HOST_HEALTH_PROBE_SECONDS = 5
+KERNEL_LOG_WINDOW_MINUTES = 10
+KERNEL_LOG_FLOOD_MAX_COUNT = 100
+TMP_ENTRY_WARN_THRESHOLD = 100_000
+ASAHI_FANCTL_RELPATH = Path('usr/local/bin/asahi-fanctl')
+CACHE_GIT_ALLOWLIST = frozenset({'yay', 'paru', 'pre-commit', 'uv', 'pip', 'cargo', 'go'})
+CACHE_SCAN_LIMIT = 10_000
+SYSLOG_KERNEL_PREFIX = re.compile(r'^[A-Z][a-z]{2}\s+\d+\s+\d{2}:\d{2}:\d{2}\s+\S+\s+kernel:\s*')
+KERNEL_TIMESTAMP_PREFIX = re.compile(r'^\[\s*\d+\.\d+\]\s*')
+HEX_TOKEN = re.compile(r'0x[0-9a-fA-F]+')
+INT_TOKEN = re.compile(r'\b\d+\b')
 
 
 def load_storage():
@@ -405,6 +423,210 @@ def syncthing_report(environ):
         return [f'The check could not run: {error}'], ''
 
 
+def _normalize_kernel_message(line):
+    """Return (group_key, display_sample) for a journalctl -k line, or (None, None) if blank."""
+    body = SYSLOG_KERNEL_PREFIX.sub('', line.strip())
+    body = KERNEL_TIMESTAMP_PREFIX.sub('', body).strip()
+    if not body:
+        return None, None
+    collapsed = ' '.join(body.split())
+    key = INT_TOKEN.sub('<n>', HEX_TOKEN.sub('<hex>', collapsed))
+    sample = collapsed if len(collapsed) <= 120 else collapsed[:117] + '...'
+    return key, sample
+
+
+def kernel_log_flood_check(environ, max_count=None):
+    """Return list of warnings (empty when healthy), or None when journalctl is unavailable."""
+    if max_count is None:
+        max_count = KERNEL_LOG_FLOOD_MAX_COUNT
+    journalctl = shutil.which('journalctl', path=environ.get('PATH', ''))
+    if not journalctl:
+        return None
+    try:
+        result = subprocess.run(
+            [journalctl, '-k', '--since', f'-{KERNEL_LOG_WINDOW_MINUTES} min', '--no-pager', '-q'],
+            env=environ, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            errors='replace', timeout=HOST_HEALTH_PROBE_SECONDS,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if result.returncode != 0:
+        return None
+    counts = Counter()
+    samples = {}
+    for line in result.stdout.splitlines():
+        key, sample = _normalize_kernel_message(line)
+        if key is None:
+            continue
+        counts[key] += 1
+        samples.setdefault(key, sample)
+    if not counts:
+        return []
+    top_key, top_count = counts.most_common(1)[0]
+    if top_count > max_count:
+        rate = top_count / KERNEL_LOG_WINDOW_MINUTES
+        return [
+            f'WARN: kernel log flood detected ({top_count} occurrences in '
+            f'{KERNEL_LOG_WINDOW_MINUTES} min, {rate:.1f}/min): {samples[top_key]}'
+        ]
+    return []
+
+
+def tmp_entry_buildup_check(root, threshold=None):
+    """Return list of warnings (empty when healthy), or None when /tmp is absent or unreadable."""
+    if threshold is None:
+        threshold = TMP_ENTRY_WARN_THRESHOLD
+    tmp_dir = root / 'tmp'
+    if tmp_dir.is_symlink() or not tmp_dir.is_dir():
+        return None
+    count = 0
+    try:
+        with os.scandir(tmp_dir) as entries:
+            for _ in entries:
+                count += 1
+                if count > threshold:
+                    break
+    except OSError:
+        return None
+    if count > threshold:
+        return [
+            f'WARN: /tmp has over {threshold:,} top-level entries (stopped scan at {count:,}); '
+            'clean stale temporary files or check systemd-tmpfiles-clean.timer.'
+        ]
+    return []
+
+
+def failed_user_units_check(environ):
+    """Return list of warnings (empty when healthy), or None when systemd --user is unavailable."""
+    systemctl = shutil.which('systemctl', path=environ.get('PATH', ''))
+    if not systemctl:
+        return None
+    try:
+        result = subprocess.run(
+            [systemctl, '--user', '--failed', '--plain', '--no-legend', '--no-pager'],
+            env=environ, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            errors='replace', timeout=HOST_HEALTH_PROBE_SECONDS,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if result.returncode != 0:
+        return None
+    units = []
+    for line in result.stdout.splitlines():
+        parts = line.split()
+        if parts:
+            units.append(parts[0])
+    if not units:
+        return []
+    preview = ', '.join(units[:5])
+    if len(units) > 5:
+        preview += f', +{len(units) - 5} more'
+    noun = 'unit' if len(units) == 1 else 'units'
+    return [
+        f'WARN: {len(units)} failed systemd --user {noun}: {preview}. '
+        'Inspect with: systemctl --user status <unit>'
+    ]
+
+
+def unpackaged_asahi_fanctl_check(root, environ):
+    """Warn if /usr/local/bin/asahi-fanctl exists and is not owned by any pacman package."""
+    fanctl = root / ASAHI_FANCTL_RELPATH
+    if not (fanctl.exists() or fanctl.is_symlink()):
+        return None
+    pacman = shutil.which('pacman', path=environ.get('PATH', ''))
+    if pacman:
+        try:
+            result = subprocess.run(
+                [pacman, '-Qo', '/usr/local/bin/asahi-fanctl'],
+                env=environ, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                errors='replace', timeout=HOST_HEALTH_PROBE_SECONDS,
+            )
+            if result.returncode == 0:
+                return []
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    return [
+        'WARN: /usr/local/bin/asahi-fanctl is present and not owned by any pacman package. '
+        'Replace it with packaged aurora-fanctl or remove /usr/local/bin/asahi-fanctl.'
+    ]
+
+
+def cache_dir_path(environ):
+    """Path to ~/.cache (respecting XDG_CACHE_HOME), or None."""
+    cache_home = environ.get('XDG_CACHE_HOME') or ''
+    if not cache_home:
+        home = environ.get('HOME') or ''
+        if not home:
+            return None
+        cache_home = str(Path(home) / '.cache')
+    return Path(cache_home)
+
+
+def cache_git_checkouts_check(environ, scan_limit=None):
+    """Warn on top-level ~/.cache/<name> entries that are stray git checkouts/worktrees."""
+    if scan_limit is None:
+        scan_limit = CACHE_SCAN_LIMIT
+    cache_dir = cache_dir_path(environ)
+    if cache_dir is None or cache_dir.is_symlink() or not cache_dir.is_dir():
+        return None
+    found = []
+    scanned = 0
+    try:
+        with os.scandir(cache_dir) as entries:
+            for entry in entries:
+                scanned += 1
+                if scanned > scan_limit:
+                    break
+                if entry.name.lower() in CACHE_GIT_ALLOWLIST:
+                    continue
+                try:
+                    if not entry.is_dir(follow_symlinks=False):
+                        continue
+                except OSError:
+                    continue
+                if os.path.lexists(os.path.join(entry.path, '.git')):
+                    found.append(entry.name)
+    except OSError:
+        return None
+    if not found:
+        return []
+    found.sort()
+    preview = ', '.join(f'{cache_dir}/{name}' for name in found[:5])
+    if len(found) > 5:
+        preview += f', +{len(found) - 5} more'
+    noun = 'checkout' if len(found) == 1 else 'checkouts'
+    return [
+        f'WARN: {len(found)} stray git {noun} under cache directory (bypasses worktree cleanup): '
+        f'{preview}. Move active work under ~/code or remove stale cache checkouts.'
+    ]
+
+
+def host_health_report(environ, kernel_max_count=None, tmp_threshold=None):
+    """(problems, summary) for read-only host-health checks, or None when all probes skip."""
+    root = remmina_system_root(environ)
+    if root is None:
+        return (['GROUNDWORK_TEST_ROOT is a test-only variable. Unset it and rerun.'], '')
+    problems = []
+    checked = []
+    probes = (
+        ('kernel log', kernel_log_flood_check(environ, max_count=kernel_max_count)),
+        ('/tmp entries', tmp_entry_buildup_check(root, threshold=tmp_threshold)),
+        ('user units', failed_user_units_check(environ)),
+        ('asahi-fanctl', unpackaged_asahi_fanctl_check(root, environ)),
+        ('cache checkouts', cache_git_checkouts_check(environ)),
+    )
+    for label, result in probes:
+        if result is None:
+            continue
+        checked.append(label)
+        problems.extend(result)
+    if problems:
+        return (problems, '')
+    if not checked:
+        return None
+    return ([], ', '.join(checked))
+
+
 def git_credential_report(environ):
     """(problems, summary) from scripts/groundwork-git-credential.py, or None when absent."""
     path = Path(__file__).resolve().parent / 'groundwork-git-credential.py'
@@ -462,6 +684,9 @@ def main(argv=None, environ=None):
     git_credential = git_credential_report(environ)
     if git_credential is not None:
         sections.append(('GitHub HTTPS', *git_credential))
+    host_health = host_health_report(environ)
+    if host_health is not None:
+        sections.append(('Host health', *host_health))
     status = 0
     for label, problems, summary in sections:
         if args.brief:
