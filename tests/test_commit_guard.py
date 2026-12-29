@@ -439,6 +439,166 @@ class CommitGuardTests(unittest.TestCase):
         self.assertIn('groundwork-commit-guard.py" apply --guard "$root/core/commit-guard/commit-identity-guard.sh"', text)
         self.assertIn('"$root/scripts/groundwork-commit-guard.py"', text.split('Fail before installing')[1].split('}')[0])
 
+    def test_user_email_scoping_overrides_work_global_email_in_owned_repos_only(self):
+        (self.home / '.gitconfig').write_text('[user]\n\tname = Work User\n\temail = work@corp.example\n')
+        result = self.helper('apply', '--guard', str(GUARD),
+                             '--user-email', 'personal@example.com',
+                             '--user-name', 'Personal User')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        owned = self.make_repo(remote=OWNED['ssh'], name='owned-repo')
+        work = self.make_repo(remote=EMPLOYER, name='work-repo')
+        self.assertEqual(
+            subprocess.run(['git', '-C', str(owned), 'config', '--get', 'user.email'],
+                           env=self.env, text=True, capture_output=True).stdout.strip(),
+            'personal@example.com',
+        )
+        self.assertEqual(
+            subprocess.run(['git', '-C', str(owned), 'config', '--get', 'user.name'],
+                           env=self.env, text=True, capture_output=True).stdout.strip(),
+            'Personal User',
+        )
+        self.assertEqual(
+            subprocess.run(['git', '-C', str(work), 'config', '--get', 'user.email'],
+                           env=self.env, text=True, capture_output=True).stdout.strip(),
+            'work@corp.example',
+        )
+        # Routine no-arg apply preserves the scoped personal identity and is idempotent.
+        before = self.snapshot()
+        rerun = self.apply()
+        self.assertEqual(rerun.returncode, 0, rerun.stderr)
+        self.assertEqual(rerun.stdout, '')
+        self.assertEqual(self.snapshot(), before)
+        doc = self.helper('doctor')
+        self.assertIn('scoped personal user.email is set', doc.stdout)
+
+    def test_env_commit_email_is_noop_when_global_email_already_matches(self):
+        (self.home / '.gitconfig').write_text('[user]\n\temail = personal@example.com\n')
+        result = self.apply(GROUNDWORK_COMMIT_EMAIL='personal@example.com')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn('@', (self.gw / 'commit-guard.gitconfig').read_text())
+
+    def test_mapped_owner_from_github_https_accounts_conf_is_scoped(self):
+        self.gw.mkdir(parents=True)
+        (self.gw / 'github-https-accounts.conf').write_text(
+            '# comment\n'
+            'extra-org=jasondockery\n'
+            'other-org=other-account\n'
+        )
+        result = self.apply()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        extra_repo = self.make_repo(remote='https://github.com/extra-org/demo.git', name='extra-repo')
+        other_repo = self.make_repo(remote='https://github.com/other-org/demo.git', name='other-repo')
+        self.assertNotEqual(self.git('commit', '-q', '-m', BAD_MESSAGE, cwd=extra_repo).returncode, 0)
+        self.assertEqual(self.git('commit', '-q', '-m', BAD_MESSAGE, cwd=other_repo).returncode, 0)
+
+    def test_invalid_user_email_flag_exits_2(self):
+        bad_nl = self.helper('apply', '--guard', str(GUARD), '--user-email', 'a@b.com\n[core]')
+        self.assertEqual(bad_nl.returncode, 2)
+        bad_empty = self.helper('apply', '--guard', str(GUARD), '--user-email', '   ')
+        self.assertEqual(bad_empty.returncode, 2)
+
+    def test_apply_reorders_includeif_after_trailing_user_and_doctor_catches_misordering(self):
+        gitconfig = self.home / '.gitconfig'
+        gitconfig.write_text('[user]\n\tname = Work User\n\temail = work@corp.example\n')
+        res = self.helper('apply', '--guard', str(GUARD),
+                          '--user-email', 'personal@example.com',
+                          '--user-name', 'Personal User')
+        self.assertEqual(res.returncode, 0, res.stderr)
+        # Append a trailing [user] section after Groundwork's includeIf entries.
+        gitconfig.write_text(gitconfig.read_text() + '\n[user]\n\temail = work-override@corp.example\n')
+        doc_bad = self.helper('doctor')
+        self.assertEqual(doc_bad.returncode, 1)
+        self.assertIn('appears after Groundwork includeIf', doc_bad.stdout)
+        # Re-applying reorders includeIf entries after [user].
+        reapply = self.apply()
+        self.assertEqual(reapply.returncode, 0, reapply.stderr)
+        doc_ok = self.helper('doctor')
+        self.assertEqual(doc_ok.returncode, 0, doc_ok.stdout)
+        owned = self.make_repo(remote=OWNED['ssh'], name='owned-reordered')
+        work = self.make_repo(remote=EMPLOYER, name='work-reordered')
+        self.assertEqual(
+            subprocess.run(['git', '-C', str(owned), 'config', '--get', 'user.email'],
+                           env=self.env, text=True, capture_output=True).stdout.strip(),
+            'personal@example.com',
+        )
+        self.assertEqual(
+            subprocess.run(['git', '-C', str(work), 'config', '--get', 'user.email'],
+                           env=self.env, text=True, capture_output=True).stdout.strip(),
+            'work-override@corp.example',
+        )
+
+    def test_doctor_catches_xdg_includeif_overridden_by_home_gitconfig_and_apply_migrates(self):
+        # Initial install without ~/.gitconfig writes includeIf to XDG config.
+        self.assertEqual(self.apply().returncode, 0)
+        xdg_cfg = self.home / '.config/git/config'
+        self.assertTrue(xdg_cfg.is_file())
+        # Later, ~/.gitconfig appears with a [user] block.
+        (self.home / '.gitconfig').write_text('[user]\n\temail = work@corp.example\n')
+        doc_bad = self.helper('doctor')
+        self.assertEqual(doc_bad.returncode, 1)
+        self.assertIn('stale Groundwork includeIf entry', doc_bad.stdout)
+        self.assertIn('appears after Groundwork includeIf', doc_bad.stdout)
+        # Re-applying migrates includeIf to ~/.gitconfig and prunes XDG config.
+        reapply = self.apply()
+        self.assertEqual(reapply.returncode, 0, reapply.stderr)
+        xdg_inc = subprocess.run(['git', 'config', '--file', str(xdg_cfg), '--get-regexp', r'^includeif\.'],
+                                 env=self.env, text=True, capture_output=True).stdout.strip()
+        self.assertEqual(xdg_inc, '')
+        doc_ok = self.helper('doctor')
+        self.assertEqual(doc_ok.returncode, 0, doc_ok.stdout)
+
+    def test_removed_mapped_owner_is_pruned_and_reported_by_doctor(self):
+        self.gw.mkdir(parents=True)
+        conf = self.gw / 'github-https-accounts.conf'
+        conf.write_text('extra-org=jasondockery\n')
+        self.assertEqual(self.apply().returncode, 0)
+        # Remove the mapped owner from accounts conf.
+        conf.write_text('')
+        doc_bad = self.helper('doctor')
+        self.assertEqual(doc_bad.returncode, 1)
+        self.assertIn('stale Groundwork includeIf entry', doc_bad.stdout)
+        # Re-applying prunes the stale owner entries.
+        self.assertEqual(self.apply().returncode, 0)
+        doc_ok = self.helper('doctor')
+        self.assertEqual(doc_ok.returncode, 0, doc_ok.stdout)
+
+    def test_clearing_scoped_user_identity_with_unset_flags_and_empty_string(self):
+        (self.home / '.gitconfig').write_text('[user]\n\tname = Work User\n\temail = work@corp.example\n')
+        res = self.helper('apply', '--guard', str(GUARD),
+                          '--user-email', 'personal@example.com',
+                          '--user-name', 'Personal User')
+        self.assertEqual(res.returncode, 0, res.stderr)
+        include = self.gw / 'commit-guard.gitconfig'
+        self.assertIn('personal@example.com', include.read_text())
+        self.assertIn('Personal User', include.read_text())
+        # Clear email via --unset-user-email while keeping name and hooksPath.
+        res2 = self.helper('apply', '--guard', str(GUARD), '--unset-user-email',
+                           GROUNDWORK_COMMIT_EMAIL='personal@example.com')
+        self.assertEqual(res2.returncode, 0, res2.stderr)
+        self.assertNotIn('personal@example.com', include.read_text())
+        self.assertIn('Personal User', include.read_text())
+        self.assertIn(str(self.hooks), include.read_text())
+        # Clear name via --user-name "".
+        res3 = self.helper('apply', '--guard', str(GUARD), '--user-name', '')
+        self.assertEqual(res3.returncode, 0, res3.stderr)
+        self.assertEqual(include.read_text(), f'[core]\n\thooksPath = {self.hooks}\n')
+        self.assertEqual(self.helper('doctor').returncode, 0)
+        # Set email again and clear via --user-email "".
+        self.assertEqual(self.helper('apply', '--guard', str(GUARD), '--user-email', 'p@example.com').returncode, 0)
+        self.assertIn('p@example.com', include.read_text())
+        self.assertEqual(self.helper('apply', '--guard', str(GUARD), '--user-email', '').returncode, 0)
+        self.assertNotIn('p@example.com', include.read_text())
+        self.assertEqual(self.helper('doctor').returncode, 0)
+
+    def test_invalid_utf8_in_accounts_conf_does_not_crash(self):
+        self.gw.mkdir(parents=True)
+        (self.gw / 'github-https-accounts.conf').write_bytes(b'# \xff\xfe invalid\nextra-org=jasondockery\n')
+        res = self.apply()
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(self.helper('doctor').returncode, 0)
+        extra_repo = self.make_repo(remote='https://github.com/extra-org/demo.git', name='utf8-extra')
+        self.assertNotEqual(self.git('commit', '-q', '-m', BAD_MESSAGE, cwd=extra_repo).returncode, 0)
+
 
 if __name__ == '__main__':
     unittest.main()

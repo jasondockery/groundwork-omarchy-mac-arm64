@@ -21,7 +21,7 @@ class PreferenceTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix='groundwork-easyeffects-')
         self.addCleanup(temporary.cleanup)
-        self.config = Path(temporary.name) / 'omarchy.json'
+        self.config = Path(temporary.name).resolve() / 'omarchy.json'
         self.patch = patch.object(updater, 'CONFIG', self.config)
         self.patch.start()
         self.addCleanup(self.patch.stop)
@@ -58,10 +58,11 @@ class PreferenceTests(unittest.TestCase):
 
 class UnitFileTests(unittest.TestCase):
     def test_unit_lists_only_the_documented_deltas(self):
-        # Protects: a later edit does not copy upstream defaults or GTK flags
-        # into the only EasyEffects override this layer ships.
+        # Protects: a later edit does not copy upstream defaults, hardcoded
+        # Environment= values, or GTK flags into the only EasyEffects override
+        # this layer ships, and keeps graphical-session/WirePlumber ordering.
         text = UNIT.read_text()
-        self.assertNotIn('DISPLAY', text)
+        self.assertNotIn('\nEnvironment=', text)
         marker = '# Groundwork EasyEffects (decision 0024)'
         self.assertIn(marker, text.splitlines())
         self.assertIn("easyeffects_ownership_marker='%s'" % marker,
@@ -71,9 +72,10 @@ class UnitFileTests(unittest.TestCase):
         self.assertEqual(set(parser.sections()), {'Unit', 'Service', 'Install'})
         self.assertEqual(dict(parser['Unit']), {
             'description': 'EasyEffects',
-            'after': 'pipewire.service',
-            'wants': 'pipewire.service',
+            'after': 'graphical-session.target pipewire.service wireplumber.service',
+            'wants': 'pipewire.service wireplumber.service',
             'partof': 'graphical-session.target',
+            'conditionenvironment': 'WAYLAND_DISPLAY',
         })
         self.assertEqual(dict(parser['Service']), {
             'execstart': 'easyeffects --hide-window --service-mode',

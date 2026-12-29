@@ -126,7 +126,8 @@ class HostToolsTests(unittest.TestCase):
                                f'Temp storage: ok ({TEMP_OK})\n'
                                'Antigravity: ok (agy 1.5.12)\n'
                                'Rex: ok (rex 0.1.0, little-arms)\n'
-                               'Remmina: ok (remmina, VNC plugin, libvncserver)\n' + self.storage_ok())
+                               'Remmina: ok (remmina, VNC plugin, libvncserver)\n'
+                               'Host health: ok (cache checkouts)\n' + self.storage_ok())
         self.assertEqual(self.doctor('--brief'), (0, ''))
 
     def test_each_missing_tool_names_its_install_line(self):
@@ -163,6 +164,7 @@ class HostToolsTests(unittest.TestCase):
                                'Antigravity: ok (agy 1.5.12)\n'
                                'Rex: ok (rex 0.1.0, little-arms)\n'
                                'Remmina: ok (remmina, VNC plugin, libvncserver)\n'
+                               'Host health: ok (cache checkouts)\n'
                                + self.storage_ok())
 
     def test_several_missing_tools_are_each_listed(self):
@@ -526,6 +528,118 @@ class HostToolsTests(unittest.TestCase):
         self.assertEqual(summary, '')
         self.assertEqual(len(problems), 1)
         self.assertIn('GROUNDWORK_TEST_ROOT is a test-only variable', problems[0])
+
+
+class HostHealthTests(unittest.TestCase):
+    def setUp(self):
+        self._fixture = HostToolsTests()
+        self._fixture.setUp()
+        self.addCleanup(self._fixture.doCleanups)
+        self.root = self._fixture.root
+        self.bin = self._fixture.bin
+        self.environ = self._fixture.environ
+        self.stub = self._fixture.stub
+        self.doctor = self._fixture.doctor
+
+    def test_kernel_log_flood_warns_above_threshold_and_passes_below(self):
+        log_file = self.root / 'kernel.log'
+        lines = [
+            f'Dec 29 01:{i % 10:02d}:{i % 60:02d} host kernel: [123.{i:06d}] apple-dcp: frame {i} dropped'
+            for i in range(120)
+        ]
+        log_file.write_text('\n'.join(lines) + '\n')
+        self.stub('journalctl', f'#!/bin/sh\n/bin/cat {json_quote(str(log_file))}\n')
+        status, text = self.doctor()
+        self.assertEqual(status, 1)
+        self.assertIn('Host health: 1 problem\n', text)
+        self.assertIn('WARN: kernel log flood detected (120 occurrences in 10 min, 12.0/min)', text)
+        self.assertIn('apple-dcp: frame 0 dropped', text)
+        # At threshold (100 occurrences = 10.0/min) is healthy.
+        log_file.write_text('\n'.join(lines[:100]) + '\n')
+        status, text = self.doctor()
+        self.assertEqual(status, 0)
+        self.assertIn('Host health: ok (kernel log, cache checkouts)\n', text)
+        # Unreadable journalctl (non-zero exit) skips gracefully.
+        self.stub('journalctl', '#!/bin/sh\nexit 1\n')
+        self.assertIsNone(doctor.kernel_log_flood_check(self.environ))
+
+    def test_tmp_entry_buildup_warns_with_bounded_scan(self):
+        tmp_dir = self.root / 'system/tmp'
+        tmp_dir.mkdir(parents=True)
+        for i in range(12):
+            (tmp_dir / f'entry-{i}').touch()
+        with mock.patch.object(doctor, 'TMP_ENTRY_WARN_THRESHOLD', 10):
+            status, text = self.doctor()
+            self.assertEqual(status, 1)
+            self.assertIn('WARN: /tmp has over 10 top-level entries (stopped scan at 11)', text)
+            brief_status, brief_text = self.doctor('--brief')
+            self.assertEqual(brief_status, 0)
+            self.assertIn('Host health: WARN: /tmp has over 10 top-level entries', brief_text)
+        with mock.patch.object(doctor, 'TMP_ENTRY_WARN_THRESHOLD', 12):
+            status, text = self.doctor()
+            self.assertEqual(status, 0)
+            self.assertIn('Host health: ok (/tmp entries, cache checkouts)\n', text)
+
+    def test_failed_user_units_warns_and_skips_when_bus_unavailable(self):
+        systemctl_path = self.bin / 'systemctl'
+        base = systemctl_path.read_text()
+        extra = (
+            "if sys.argv[1:] == ['--user', '--failed', '--plain', '--no-legend', '--no-pager']:\n"
+            "    print('groundwork-easyeffects.service loaded failed failed EasyEffects')\n"
+            "    print('example-sync.service loaded failed failed Example Sync')\n"
+            "    sys.exit(0)\n"
+        )
+        needle = "if sys.argv[1:] == ['is-enabled', 'fstrim.timer']:"
+        self.stub('systemctl', base.replace(needle, extra + needle, 1))
+        status, text = self.doctor()
+        self.assertEqual(status, 1)
+        self.assertIn(
+            'WARN: 2 failed systemd --user units: groundwork-easyeffects.service, example-sync.service.',
+            text,
+        )
+        # Empty failed list passes cleanly.
+        empty = (
+            "if sys.argv[1:] == ['--user', '--failed', '--plain', '--no-legend', '--no-pager']:\n"
+            "    sys.exit(0)\n"
+        )
+        self.stub('systemctl', base.replace(needle, empty + needle, 1))
+        status, text = self.doctor()
+        self.assertEqual(status, 0)
+        self.assertIn('Host health: ok (user units, cache checkouts)\n', text)
+
+    def test_unpackaged_asahi_fanctl_warns_unless_owned_by_pacman(self):
+        fanctl = self.root / 'system/usr/local/bin/asahi-fanctl'
+        fanctl.parent.mkdir(parents=True)
+        fanctl.write_text('#!/bin/sh\nexit 0\n')
+        self.stub('pacman', '#!/bin/sh\nexit 1\n')
+        status, text = self.doctor()
+        self.assertEqual(status, 1)
+        self.assertIn('WARN: /usr/local/bin/asahi-fanctl is present and not owned by any pacman package', text)
+        self.assertIn('aurora-fanctl', text)
+        # When pacman -Qo owns it, no warning.
+        self.stub('pacman', '#!/bin/sh\nif [ "$1" = -Qo ]; then echo "asahi-fanctl is owned by aurora-fanctl 1.0"; exit 0; fi\nexit 1\n')
+        status, text = self.doctor()
+        self.assertEqual(status, 0)
+        self.assertIn('Host health: ok (asahi-fanctl, cache checkouts)\n', text)
+
+    def test_cache_git_checkouts_warns_on_stray_repos_and_ignores_allowlist(self):
+        cache = Path(self.environ['XDG_CACHE_HOME'])
+        # Allowlisted tool caches with .git must not warn.
+        for allowed in ('yay', 'paru', 'pre-commit', 'uv', 'pip', 'cargo', 'go'):
+            (cache / allowed / '.git').mkdir(parents=True)
+        status, text = self.doctor()
+        self.assertEqual(status, 0)
+        self.assertIn('Host health: ok (cache checkouts)\n', text)
+        # Stray checkout (.git dir) and stray worktree (.git file) warn.
+        (cache / 'scratch-checkout' / '.git').mkdir(parents=True)
+        (cache / 'scratch-worktree').mkdir(parents=True)
+        (cache / 'scratch-worktree' / '.git').write_text('gitdir: /tmp/example\n')
+        status, text = self.doctor()
+        self.assertEqual(status, 1)
+        self.assertIn('WARN: 2 stray git checkouts under cache directory', text)
+        self.assertIn('scratch-checkout', text)
+        self.assertIn('scratch-worktree', text)
+        self.assertNotIn('yay', text.split('Host health:')[1])
 
 
 def json_quote(text):

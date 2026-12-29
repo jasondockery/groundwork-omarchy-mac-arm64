@@ -75,6 +75,12 @@ developer guides, never in shared rules):
 
 Supervise via native completion events or bounded waits—never poll unchanged
 state or wake finished workers. Record decisions on the owning issue or PR.
+- **Coordinator review dispatch (no clipboard supervision):** dispatch and
+  reconcile risk-tiered independent reviews and CI reruns directly instead of
+  asking the owner to relay review output between agents. Interrupt the owner
+  only when independent reviewers disagree on an architectural trade-off, a
+  3rd-recurrence stop rule fires, or an owner-reserved product, UX, or
+  breaking-contract decision is needed.
 
 ## 4. Integration and lane close
 

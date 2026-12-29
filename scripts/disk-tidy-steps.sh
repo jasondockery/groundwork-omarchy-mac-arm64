@@ -118,6 +118,37 @@ dc_yay_cache_dir() {
   esac
 }
 
+# Returns 0 when yay's build directory has something `yay -Sc --aur` would actually
+# clear (a non-git build dir, an uninstalled AUR package dir, or untracked/ignored
+# build artifacts inside a git repo). Returns 1 when only metadata/clean repos remain.
+dc_yay_cache_has_cleanable() {
+  local cache_dir="$1" entry pkg status_out git_rc
+  while IFS= read -r -d '' entry; do
+    [[ -n "$entry" ]] || continue
+    if [[ ! -e "$entry/.git" ]]; then
+      return 0
+    fi
+    pkg="${entry##*/}"
+    if command -v pacman >/dev/null 2>&1 && ! pacman -Qq -- "$pkg" >/dev/null 2>&1; then
+      return 0
+    fi
+    if command -v git >/dev/null 2>&1; then
+      git_rc=0
+      status_out="$(git -C "$entry" status --porcelain --ignored=matching --untracked-files=normal 2>/dev/null)" || git_rc=$?
+      if [[ "$git_rc" -eq 0 ]]; then
+        if [[ -n "$status_out" ]]; then
+          return 0
+        fi
+        continue
+      fi
+    fi
+    if [[ -n "$(find "$entry" -maxdepth 2 \( -name '*.pkg.tar*' -o -name 'src' -o -name 'pkg' \) -print -quit 2>/dev/null)" ]]; then
+      return 0
+    fi
+  done < <(find "$cache_dir" -mindepth 1 -maxdepth 1 -type d -print0 2>/dev/null)
+  return 1
+}
+
 # yay -Sc --aur leaves pacman's cache alone, so it needs no administrator permission.
 dc_plan_yay_cache() {
   local status=0
@@ -134,6 +165,11 @@ dc_plan_yay_cache() {
   fi
   if dc_path_protected "$dc_tidy_yay_cache"; then
     DC_PLAN_TEXT="its cache is at a protected path: $DC_PROTECT_REASON"
+    return 0
+  fi
+  if ! dc_yay_cache_has_cleanable "$dc_tidy_yay_cache"; then
+    DC_PLAN_STATE="nothing"
+    DC_PLAN_TEXT="only yay metadata remains; nothing to clear"
     return 0
   fi
   dc_measure_kib "$dc_tidy_yay_cache" || status=$?

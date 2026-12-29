@@ -29,7 +29,7 @@ spec = importlib.util.spec_from_file_location('groundwork_update_for_tidy', REPO
 updater = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(updater)
 
-SYSTEM_TOOLS = ('awk bash cat cksum cut date df dirname du find grep head jq mkdir mktemp nice ps '
+SYSTEM_TOOLS = ('awk bash cat cksum cut date df dirname du find git grep head jq mkdir mktemp nice ps '
                 'readlink rm sed sleep sort tail touch tr wc xargs').split()
 SEARCH_PATH = '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin'
 
@@ -241,6 +241,77 @@ class StepsTest(Fixture):
             result = self.run_core()
             self.assertIn('yay did not say where it builds', result.stdout, config)
             self.assertNotIn('yay -Sc --aur --noconfirm', self.commands(), config)
+
+    def test_yay_metadata_only_cache_reports_nothing_and_skips_clean(self):
+        shutil.rmtree(self.home / '.cache/yay/old-package')
+        (self.home / '.cache/yay/vcs.json').write_text('{}\n')
+        (self.home / '.cache/yay/completion.cache').write_text('cached\n')
+        result = self.run_core()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('only yay metadata remains; nothing to clear', result.stdout)
+        self.assertNotIn('yay -Sc --aur --noconfirm', self.commands())
+
+    def test_yay_clean_installed_git_repo_skips_but_uninstalled_or_artifact_runs(self):
+        shutil.rmtree(self.home / '.cache/yay/old-package')
+        (self.home / '.cache/yay/vcs.json').write_text('{}\n')
+        pkg_dir = self.home / '.cache/yay/installed-aur-pkg'
+        pkg_dir.mkdir(parents=True)
+        git_env = {**self.env, 'GIT_CONFIG_NOSYSTEM': '1',
+                   'GIT_AUTHOR_NAME': 'T', 'GIT_AUTHOR_EMAIL': 't@example.com',
+                   'GIT_COMMITTER_NAME': 'T', 'GIT_COMMITTER_EMAIL': 't@example.com'}
+        subprocess.run(['git', 'init', '-q', str(pkg_dir)], env=git_env, check=True)
+        (pkg_dir / 'PKGBUILD').write_text('pkgname=installed-aur-pkg\n')
+        (pkg_dir / '.gitignore').write_text('*.pkg.tar*\n')
+        subprocess.run(['git', '-C', str(pkg_dir), 'add', 'PKGBUILD', '.gitignore'], env=git_env, check=True)
+        subprocess.run(['git', '-C', str(pkg_dir), 'commit', '-q', '-m', 'init'], env=git_env, check=True)
+        # Installed package with clean git dir (no build artifacts) skips yay -Sc.
+        result = self.run_core()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('only yay metadata remains; nothing to clear', result.stdout)
+        self.assertNotIn('yay -Sc --aur --noconfirm', self.commands())
+        # Adding an ignored built package archive makes it ready again via real git status.
+        self.fill(pkg_dir / 'installed-aur-pkg-1.0-1-aarch64.pkg.tar.zst', 32)
+        self.log.write_text('')
+        result = self.run_core('--dry-run')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('Would run: yay -Sc --aur --noconfirm', result.stdout)
+        # Removing the archive and marking package uninstalled makes it ready too.
+        (pkg_dir / 'installed-aur-pkg-1.0-1-aarch64.pkg.tar.zst').unlink()
+        self.tool('pacman', '#!/bin/bash\n[ "$1" = -Qq ] && exit 1\nexit 0\n')
+        self.log.write_text('')
+        result = self.run_core('--dry-run')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('Would run: yay -Sc --aur --noconfirm', result.stdout)
+
+    def test_yay_corrupt_git_dir_and_no_git_fallback(self):
+        shutil.rmtree(self.home / '.cache/yay/old-package')
+        (self.home / '.cache/yay/vcs.json').write_text('{}\n')
+        pkg_dir = self.home / '.cache/yay/corrupt-aur-pkg'
+        (pkg_dir / '.git').mkdir(parents=True)
+        (pkg_dir / 'PKGBUILD').write_text('pkgname=corrupt-aur-pkg\n')
+        # Corrupt .git dir without build artifacts skips yay -Sc (no 0 KiB loop).
+        result = self.run_core()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('only yay metadata remains; nothing to clear', result.stdout)
+        self.assertNotIn('yay -Sc --aur --noconfirm', self.commands())
+        # Corrupt .git dir WITH a build artifact falls back to find and marks cleanable.
+        self.fill(pkg_dir / 'corrupt-aur-pkg-1.0-1-aarch64.pkg.tar.zst', 32)
+        self.log.write_text('')
+        result = self.run_core('--dry-run')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('Would run: yay -Sc --aur --noconfirm', result.stdout)
+        # Without git on PATH, the find fallback still detects artifacts and skips clean dirs.
+        (self.bin / 'git').unlink()
+        self.log.write_text('')
+        result = self.run_core('--dry-run')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('Would run: yay -Sc --aur --noconfirm', result.stdout)
+        (pkg_dir / 'corrupt-aur-pkg-1.0-1-aarch64.pkg.tar.zst').unlink()
+        self.log.write_text('')
+        result = self.run_core()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('only yay metadata remains; nothing to clear', result.stdout)
+        self.assertNotIn('yay -Sc --aur --noconfirm', self.commands())
 
     def test_a_test_run_stands_tool_steps_down_and_the_report_still_runs(self):
         (self.state / 'sudo-active').touch()
