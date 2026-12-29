@@ -2587,6 +2587,7 @@ if [[ $apply_source_only -eq 0 ]]; then
   # mapped accounts logged in to gh; skips unlogged-in accounts cleanly without
   # leaving the helper active for them or writing SSH-to-HTTPS insteadOf rewrites.
   # A failure here is reported and does not stop setup.
+  echo "Checking GitHub HTTPS credential helper..."
   git_cred_status=0
   python3 "$root/scripts/groundwork-git-credential.py" apply || git_cred_status=$?
   exit_if_interrupted "$git_cred_status"

@@ -476,6 +476,11 @@ class DocsTest(unittest.TestCase):
         self.assertIn('Jason approved', decision)
         self.assertNotIn('0019-disk-cleanup-report-only', readme)
 
+    def test_progress_banner_present_for_interactive_and_update_all(self):
+        script = (REPO / 'scripts/groundwork-disk-tidy.sh').read_text(encoding='utf-8')
+        self.assertIn('if [[ -t 1 || "${GROUNDWORK_DISK_TIDY_LOCK_HELD:-}" == 1 ]]; then', script)
+        self.assertIn('echo "Scanning cache and folder sizes..."', script)
+
 
 if __name__ == '__main__':
     unittest.main()
