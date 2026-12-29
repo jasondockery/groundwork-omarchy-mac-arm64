@@ -783,6 +783,12 @@ class GitCredentialTests(unittest.TestCase):
         self.assertIn('def git_credential_report(', doctor_text)
         self.assertIn('groundwork-git-credential.py', doctor_text)
 
+        apply_layer_text = (REPO / 'scripts/apply-layer.sh').read_text(encoding='utf-8')
+        banner = 'echo "Checking GitHub HTTPS credential helper..."'
+        invoke = 'python3 "$root/scripts/groundwork-git-credential.py" apply'
+        self.assertIn(banner, apply_layer_text)
+        self.assertLess(apply_layer_text.index(banner), apply_layer_text.index(invoke))
+
     def test_sigterm_during_setup_reaps_isolated_grandchild_and_rolls_back(self):
         import signal
         import time

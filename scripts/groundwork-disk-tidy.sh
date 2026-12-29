@@ -80,4 +80,8 @@ if [[ ! -r "$helper" ]]; then
   exit 69
 fi
 
+if [[ -t 1 || "${GROUNDWORK_DISK_TIDY_LOCK_HELD:-}" == 1 ]]; then
+  echo "Scanning cache and folder sizes..."
+fi
+
 exec bash "$helper" run --steps "$scripts/disk-tidy-steps.sh" ${mode_args[@]+"${mode_args[@]}"}
