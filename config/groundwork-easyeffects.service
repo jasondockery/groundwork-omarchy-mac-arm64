@@ -1,11 +1,15 @@
 # Groundwork EasyEffects (decision 0024)
 [Unit]
 Description=EasyEffects
-# PipeWire must be up before the filter graph can attach.
-After=pipewire.service
-Wants=pipewire.service
+# Wait for the graphical session (which exports WAYLAND_DISPLAY) and the
+# PipeWire/WirePlumber audio stack before attaching the filter graph.
+After=graphical-session.target pipewire.service wireplumber.service
+Wants=pipewire.service wireplumber.service
 # Stop with the desktop so a leftover filter is not left on a headless user bus.
 PartOf=graphical-session.target
+# After= is ordering only; skip starting when no Wayland display is active
+# (for example on a headless or SSH user bus) instead of crashing.
+ConditionEnvironment=WAYLAND_DISPLAY
 
 [Service]
 # EasyEffects 8: hide the window and stay as the PipeWire processor (not the GTK --gapplication-service flag).

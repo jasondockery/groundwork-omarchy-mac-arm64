@@ -1673,6 +1673,12 @@ install_easyeffects() {
     fi
     cp -- "$easyeffects_unit_src" "$easyeffects_unit"
   fi
+  # Remove any stale default.target enablement symlink for our unit so it only
+  # starts with graphical-session.target; never touch easyeffects.service.
+  if [[ -L "$easyeffects_unit_dir/default.target.wants/$easyeffects_unit_name" ]]; then
+    rm -f -- "$easyeffects_unit_dir/default.target.wants/$easyeffects_unit_name"
+    changed=1
+  fi
   if [[ -e $easyeffects_enable_marker || -L $easyeffects_enable_marker || -e $easyeffects_legacy_restart_marker || -L $easyeffects_legacy_restart_marker ]]; then
     changed=1
   fi

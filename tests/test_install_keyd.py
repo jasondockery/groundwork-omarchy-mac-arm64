@@ -2422,6 +2422,26 @@ raise SystemExit(os.WEXITSTATUS(status))
         self.assertFalse((self.root / 'home/.local/state/groundwork/easyeffects-enable-needed').exists())
         self.assert_easyeffects_not_started(self.calls())
 
+    def test_easyeffects_removes_stale_default_target_wants_symlink(self):
+        # Protects: a stale default.target.wants symlink for the Groundwork unit
+        # is cleaned up during apply/update while leaving easyeffects.service alone.
+        unit_dir = self.root / 'home/.config/systemd/user'
+        wants_dir = unit_dir / 'default.target.wants'
+        wants_dir.mkdir(parents=True)
+        unit = unit_dir / 'groundwork-easyeffects.service'
+        unit.write_text((REPO / 'config/groundwork-easyeffects.service').read_text())
+        stale = wants_dir / 'groundwork-easyeffects.service'
+        stale.symlink_to('../groundwork-easyeffects.service')
+        foreign_want = wants_dir / 'easyeffects.service'
+        foreign_want.symlink_to('../easyeffects.service')
+        result = self.run_apply_step('install_easyeffects', '--update', skip_prefs=True)
+        self.assertFalse(stale.exists() or stale.is_symlink())
+        self.assertTrue(foreign_want.is_symlink())
+        self.assertIn('EasyEffects is installed.', result.stdout)
+        self.assertIn(['systemctl', '--user', 'daemon-reload'], self.calls())
+        self.assertIn(['systemctl', '--user', 'enable', 'groundwork-easyeffects.service'], self.calls())
+        self.assert_easyeffects_not_started(self.calls())
+
     def seed_honeykrisp_icd(self):
         icd = self.root / 'usr/share/vulkan/icd.d'
         icd.mkdir(parents=True)
