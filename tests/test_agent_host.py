@@ -521,6 +521,45 @@ class AgentHostTests(unittest.TestCase):
                              capture_output=True, text=True, timeout=10)
         self.assertEqual(bad.returncode, 64)
 
+    def test_sudo_helper_prefers_usr_bin_python3_over_sys_executable(self):
+        with mock.patch.object(agent_host.os.path, 'isfile', return_value=True), \
+             mock.patch.object(agent_host.os, 'access', return_value=True):
+            self.assertEqual(agent_host.trusted_python_for_sudo(), '/usr/bin/python3')
+
+        with mock.patch.object(agent_host.os.path, 'isfile', return_value=False):
+            self.assertEqual(agent_host.trusted_python_for_sudo(), agent_host.sys.executable)
+
+        # Verify _install_text passes /usr/bin/python3 to sudo when available.
+        world = World(self.root, self.home, with_docker=False)
+        machine = world.machine()
+        with mock.patch.object(agent_host.os.path, 'isfile', return_value=True), \
+             mock.patch.object(agent_host.os, 'access', return_value=True):
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(agent_host.apply_agent_host(machine), 0)
+        write_calls = [c['args'] for c in world.calls if c['sudo'] and '_write' in c['args']]
+        self.assertTrue(write_calls)
+        for args in write_calls:
+            self.assertEqual(args[0], '/usr/bin/python3')
+
+    def test_privileged_actions_order_docker_btrfs_and_daemon_before_socket(self):
+        state = {
+            'sysctl': 'ok',
+            'usb_bdi': 'ok',
+            'nvme_sched': 'ok',
+            'docker_installed': True,
+            'docker_units': {
+                'status': 'needs-change',
+                'socket': 'disabled',
+                'service': 'enabled',
+                'enable_socket': True,
+                'disable_service': True,
+            },
+            'docker_daemon': 'missing',
+            'docker_btrfs': 'absent',
+        }
+        kinds = [kind for kind, _, _ in agent_host.privileged_actions(state)]
+        self.assertEqual(kinds, ['docker-btrfs', 'docker-daemon', 'docker-socket', 'docker-service'])
+
 
 if __name__ == '__main__':
     unittest.main()

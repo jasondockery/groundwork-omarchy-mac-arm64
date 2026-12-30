@@ -27,7 +27,12 @@ import tempfile
 import time
 
 MARKER = '# Managed by Groundwork (decision 0027).'
+AGENT_SLICE_MARKER = '# Managed by groundwork-omarchy-mac-arm64'
 CONFIG_DIR = Path(__file__).resolve().parent.parent / 'config'
+
+AGENT_SLICE_NAME = 'app-agents.slice'
+AGENT_SLICE_RELATIVE = Path('systemd/user') / AGENT_SLICE_NAME
+AGENT_SLICE_TEMPLATE = CONFIG_DIR / AGENT_SLICE_NAME
 
 SYSCTL_NAME = '99-zzz-groundwork-agent-host.conf'
 SYSCTL_RELATIVE = Path('etc/sysctl.d') / SYSCTL_NAME
@@ -57,6 +62,12 @@ DOCKER_DAEMON_RELATIVE = Path('etc/docker/daemon.json')
 DOCKER_CUSTOM_SERVICE_RELATIVE = Path('etc/systemd/system/docker.service')
 DOCKER_DEFAULT_LOG_DRIVER = 'json-file'
 DOCKER_DEFAULT_LOG_OPTS = {'max-size': '20m', 'max-file': '3'}
+TRUSTED_BTRFS_BIN = Path('usr/bin/btrfs')
+TRUSTED_DOCKER_BINS = (Path('usr/bin/docker'), Path('usr/bin/dockerd'))
+DOCKER_VAR_LIB_PARENT_RELATIVE = Path('var/lib')
+DOCKER_VAR_LIB_RELATIVE = Path('var/lib/docker')
+BTRFS_SUBVOL_INODE = 256
+TRUSTED_PYTHON_BIN = '/usr/bin/python3'
 
 PROBE_SECONDS = 10
 INSTALL_SECONDS = 30
@@ -229,6 +240,144 @@ def probe(machine, args, timeout=PROBE_SECONDS):
 def _has_marker(text):
     lines = text.splitlines()
     return bool(lines) and lines[0].strip() == MARKER
+
+
+def _has_agent_slice_marker(text):
+    lines = text.splitlines()
+    return bool(lines) and lines[0].strip().startswith(AGENT_SLICE_MARKER)
+
+
+def user_config_base(environ):
+    """Return Path to XDG_CONFIG_HOME (or ~/.config), or None when HOME is unset."""
+    config_home = environ.get('XDG_CONFIG_HOME') or ''
+    if config_home:
+        return Path(config_home)
+    home = environ.get('HOME') or ''
+    if not home:
+        return None
+    return Path(home) / '.config'
+
+
+def agent_slice_state(environ, template=None):
+    """Inspect ~/.config/systemd/user/app-agents.slice using component-wise os.lstat.
+
+    Returns one of: 'bad-template', 'no-home', 'symlink', 'not-dir', 'not-regular',
+    'unreadable', 'missing', 'user-override', 'differs', 'ok'.
+    """
+    tmpl = AGENT_SLICE_TEMPLATE if template is None else Path(template)
+    try:
+        expected = tmpl.read_text(encoding='utf-8')
+    except OSError:
+        return 'bad-template'
+    config_base = user_config_base(environ)
+    if config_base is None:
+        return 'no-home'
+    try:
+        base_st = os.lstat(config_base)
+    except FileNotFoundError:
+        return 'missing'
+    except PermissionError:
+        return 'unreadable'
+    except OSError:
+        return 'unreadable'
+    if stat.S_ISLNK(base_st.st_mode):
+        return 'symlink'
+    if not stat.S_ISDIR(base_st.st_mode):
+        return 'not-dir'
+    kind, _ = inspect_path(config_base, AGENT_SLICE_RELATIVE)
+    if kind in ('symlink', 'not-dir', 'not-regular', 'unreadable', 'missing'):
+        return kind
+    if kind == 'error':
+        return 'unreadable'
+    dest = config_base / AGENT_SLICE_RELATIVE
+    try:
+        current = dest.read_text(encoding='utf-8')
+    except PermissionError:
+        return 'unreadable'
+    except (OSError, UnicodeError):
+        return 'user-override'
+    if not _has_agent_slice_marker(current):
+        return 'user-override'
+    if current != expected:
+        return 'differs'
+    return 'ok'
+
+
+def _user_systemd_active(environ, run=None):
+    """Best-effort check for an active systemd --user manager."""
+    runtime_dir = environ.get('XDG_RUNTIME_DIR') or ''
+    if runtime_dir:
+        sock = Path(runtime_dir) / 'systemd' / 'private'
+        try:
+            if stat.S_ISSOCK(os.lstat(sock).st_mode):
+                return True
+        except OSError:
+            pass
+    systemctl = shutil.which('systemctl', path=environ.get('PATH', ''))
+    if not systemctl:
+        return False
+    if run is not None:
+        try:
+            res = run(['systemctl', '--user', 'show-environment'], sudo=False, timeout=PROBE_SECONDS)
+            return res.returncode == 0
+        except FileNotFoundError:
+            return False
+    res = run_process([systemctl, '--user', 'show-environment'], PROBE_SECONDS, environ)
+    return res.returncode == 0
+
+
+def apply_agent_slice(environ, run=None, template=None):
+    """Install ~/.config/systemd/user/app-agents.slice without sudo (decision 0028).
+
+    Skips when agent_tuning is opted out in omarchy.json. Never follows symlinks
+    and never overwrites a user-customized file lacking AGENT_SLICE_MARKER.
+    Reloads systemd --user best-effort when the user bus is active.
+    """
+    if agent_tuning_opted_out(environ):
+        return 0
+    tmpl = AGENT_SLICE_TEMPLATE if template is None else Path(template)
+    state = agent_slice_state(environ, template=tmpl)
+    if state in ('ok', 'user-override', 'no-home'):
+        return 0
+    if state == 'bad-template':
+        print('The app-agents.slice template is missing from the checkout, so it was not written.',
+              file=sys.stderr)
+        return 1
+    if state in ('symlink', 'not-dir', 'not-regular', 'unreadable'):
+        print(f'Refusing {state} for app-agents.slice; left untouched.', file=sys.stderr)
+        return 1
+    config_base = user_config_base(environ)
+    if config_base is None:
+        return 0
+    # Ensure XDG_CONFIG_HOME itself exists without following a symlink.
+    try:
+        base_st = os.lstat(config_base)
+        if stat.S_ISLNK(base_st.st_mode) or not stat.S_ISDIR(base_st.st_mode):
+            print(f'Refusing non-directory or symlink at {config_base}; left untouched.', file=sys.stderr)
+            return 1
+    except FileNotFoundError:
+        config_base.mkdir(parents=True, mode=0o755, exist_ok=True)
+    except OSError as error:
+        print(f'Could not inspect {config_base}: {error}', file=sys.stderr)
+        return 1
+    expected = tmpl.read_text(encoding='utf-8')
+    try:
+        atomic_write_under_root(config_base, AGENT_SLICE_RELATIVE, expected, preserve_mode=False)
+    except (OSError, ValueError) as error:
+        print(f'Could not install app-agents.slice: {error}', file=sys.stderr)
+        return 1
+    # Best-effort reload when the user systemd bus is active.
+    if _user_systemd_active(environ, run=run):
+        if run is not None:
+            try:
+                run(['systemctl', '--user', 'daemon-reload'], sudo=False, timeout=PROBE_SECONDS)
+            except FileNotFoundError:
+                pass
+        else:
+            systemctl = shutil.which('systemctl', path=environ.get('PATH', ''))
+            if systemctl:
+                run_process([systemctl, '--user', 'daemon-reload'], PROBE_SECONDS, environ)
+    return 0
 
 
 def _parse_sysctl_keys(text):
@@ -438,6 +587,152 @@ def docker_daemon_json_state(machine):
     return 'needs-log-opts'
 
 
+def trusted_python_for_sudo():
+    """Prefer system /usr/bin/python3 over sys.executable when re-invoking under sudo."""
+    if os.path.isfile(TRUSTED_PYTHON_BIN) and os.access(TRUSTED_PYTHON_BIN, os.X_OK):
+        return TRUSTED_PYTHON_BIN
+    return sys.executable
+
+
+def _unescape_mountinfo_path(raw):
+    """Decode octal escapes (e.g. \\040) used in /proc/self/mountinfo mount points."""
+    out = []
+    i = 0
+    n = len(raw)
+    while i < n:
+        if raw[i] == '\\' and i + 3 < n and all(c in '01234567' for c in raw[i + 1:i + 4]):
+            out.append(chr(int(raw[i + 1:i + 4], 8)))
+            i += 4
+        else:
+            out.append(raw[i])
+            i += 1
+    return ''.join(out)
+
+
+def _read_mountinfo(machine):
+    """Return list of (mount_point, fstype) from /proc/self/mountinfo under machine.root, or None."""
+    mountinfo = machine.path('proc/self/mountinfo')
+    try:
+        raw = mountinfo.read_text(encoding='utf-8', errors='replace')
+    except OSError:
+        return None
+    mounts = []
+    for line in raw.splitlines():
+        before, sep, after = line.partition(' - ')
+        if not sep:
+            continue
+        left = before.split()
+        right = after.split()
+        if len(left) < 5 or not right:
+            continue
+        mp = _unescape_mountinfo_path(left[4])
+        fstype = right[0]
+        mounts.append((mp, fstype))
+    return mounts
+
+
+def _mount_fstype_for(mounts, target):
+    """Longest-prefix mountpoint match for `target` in parsed mountinfo.
+
+    Later entries at the same mountpoint win (matching Linux overmount semantics,
+    e.g. btrfs mounted over rootfs at `/`).
+    """
+    norm_target = '/' if not target.rstrip('/') else target.rstrip('/')
+    best_len = -1
+    best_fs = None
+    for mp, fstype in mounts:
+        norm_mp = '/' if not mp.rstrip('/') else mp.rstrip('/')
+        if norm_target == norm_mp or norm_mp == '/' or norm_target.startswith(norm_mp + '/'):
+            if len(norm_mp) >= best_len:
+                best_len = len(norm_mp)
+                best_fs = fstype
+    return best_fs
+
+
+def _docker_binary_present(machine):
+    for rel in TRUSTED_DOCKER_BINS:
+        kind, st = inspect_path(machine.root, rel)
+        if kind == 'regular' and (st.st_mode & 0o111) != 0:
+            return True
+    return False
+
+
+def _unit_is_inactive(machine, unit):
+    result, missing = probe(machine, ['systemctl', 'is-active', unit])
+    if missing or result.returncode == 124:
+        return False
+    state = result.stdout.strip()
+    return state in ('inactive', 'dead', 'failed')
+
+
+def docker_btrfs_state(machine):
+    """Inspect /var/lib/docker Btrfs subvolume isolation without mutating anything.
+
+    Returns one of:
+      'not-applicable', 'not-btrfs', 'symlink', 'not-dir', 'unreadable',
+      'isolated-subvolume', 'isolated-mount', 'absent',
+      'empty-dir-inactive', 'empty-dir-docker-active', 'populated-dir'.
+    """
+    if not _docker_binary_present(machine):
+        return 'not-applicable'
+    btrfs_kind, btrfs_st = inspect_path(machine.root, TRUSTED_BTRFS_BIN)
+    if btrfs_kind != 'regular' or (btrfs_st.st_mode & 0o111) == 0:
+        return 'not-applicable'
+    mounts = _read_mountinfo(machine)
+    is_docker_mount = False
+    if mounts is not None:
+        if _mount_fstype_for(mounts, '/var/lib') != 'btrfs':
+            return 'not-btrfs'
+        is_docker_mount = any(mp == '/var/lib/docker' for mp, _ in mounts)
+    else:
+        try:
+            is_live = machine.root.resolve() == Path('/').resolve()
+        except OSError:
+            is_live = False
+        if not is_live:
+            return 'not-btrfs'
+        res, missing = probe(machine, ['stat', '-f', '-c', '%T', '/var/lib'])
+        if missing or res.returncode != 0 or res.stdout.strip() != 'btrfs':
+            return 'not-btrfs'
+    parent_kind = inspect_dir(machine.root, DOCKER_VAR_LIB_PARENT_RELATIVE)
+    if parent_kind == 'symlink':
+        return 'symlink'
+    if parent_kind in ('not-dir', 'missing'):
+        return 'not-dir'
+    if parent_kind in ('unreadable', 'error'):
+        return 'unreadable'
+    docker_path = machine.path(DOCKER_VAR_LIB_RELATIVE)
+    try:
+        st = os.lstat(docker_path)
+    except FileNotFoundError:
+        return 'absent'
+    except PermissionError:
+        return 'unreadable'
+    except OSError:
+        return 'unreadable'
+    if stat.S_ISLNK(st.st_mode):
+        return 'symlink'
+    if not stat.S_ISDIR(st.st_mode):
+        return 'not-dir'
+    if is_docker_mount:
+        return 'isolated-mount'
+    if st.st_ino == BTRFS_SUBVOL_INODE:
+        return 'isolated-subvolume'
+    try:
+        entries = os.listdir(docker_path)
+    except PermissionError:
+        # os.lstat already proved this is an unisolated plain directory on Btrfs
+        # (not a mountpoint and st_ino != 256), typically 0710 root:root from dockerd.
+        return 'unisolated-dir-unreadable'
+    except OSError:
+        return 'unisolated-dir-unreadable'
+    if entries:
+        return 'populated-dir'
+    if _unit_is_inactive(machine, 'docker.service') and _unit_is_inactive(machine, 'docker.socket'):
+        return 'empty-dir-inactive'
+    return 'empty-dir-docker-active'
+
+
 def gather(machine):
     sysctl_status, sysctl_override = sysctl_state(machine)
     usb_bdi_status = _managed_file_state(machine, USB_BDI_RELATIVE, USB_BDI_TEMPLATE)
@@ -466,6 +761,7 @@ def gather(machine):
         'docker_installed': docker_installed,
         'docker_units': docker_units,
         'docker_daemon': docker_daemon,
+        'docker_btrfs': docker_btrfs_state(machine),
     }
 
 
@@ -600,15 +896,17 @@ def privileged_actions(state):
         actions.append(('usb-bdi', None, INSTALL_SECONDS))
     if state['nvme_sched'] in ('missing', 'differs', 'unsafe'):
         actions.append(('nvme-sched', None, INSTALL_SECONDS))
+    if state.get('docker_btrfs') in ('absent', 'empty-dir-inactive'):
+        actions.append(('docker-btrfs', None, INSTALL_SECONDS))
     if state['docker_installed']:
+        if state['docker_daemon'] in ('missing', 'needs-log-opts'):
+            actions.append(('docker-daemon', None, INSTALL_SECONDS))
         units = state['docker_units']
         if units['status'] == 'needs-change':
             if units['enable_socket']:
                 actions.append(('docker-socket', ['systemctl', 'enable', '--now', 'docker.socket'], INSTALL_SECONDS))
             if units['disable_service']:
                 actions.append(('docker-service', ['systemctl', 'disable', 'docker.service'], INSTALL_SECONDS))
-        if state['docker_daemon'] in ('missing', 'needs-log-opts'):
-            actions.append(('docker-daemon', None, INSTALL_SECONDS))
     return actions
 
 
@@ -844,7 +1142,7 @@ def _install_text(machine, content, relative, prefix, preserve_mode=False):
         handle.close()
         mode_flag = 'preserve' if preserve_mode else '0644'
         return machine.run(
-            [sys.executable, str(Path(__file__).resolve()), '_write',
+            [trusted_python_for_sudo(), str(Path(__file__).resolve()), '_write',
              str(machine.root), str(relative), handle.name, mode_flag],
             sudo=True, timeout=INSTALL_SECONDS)
     finally:
@@ -874,6 +1172,107 @@ def install_sysctl(machine):
     if cmd is None:
         return Result(1, '', f'Neither /{TRUSTED_SYSCTL_BIN} nor /{TRUSTED_SYSTEMD_SYSCTL_BIN} is installed.')
     return machine.run(cmd, sudo=True, timeout=INSTALL_SECONDS)
+
+
+def _live_docker_units_inactive():
+    """Return True only when both docker.service and docker.socket report inactive."""
+    systemctl = '/usr/bin/systemctl' if os.path.isfile('/usr/bin/systemctl') else shutil.which('systemctl')
+    if not systemctl:
+        return False
+    for unit in ('docker.service', 'docker.socket'):
+        try:
+            res = subprocess.run(
+                [systemctl, 'is-active', unit],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=PROBE_SECONDS,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return False
+        if res.stdout.strip() not in ('inactive', 'dead', 'failed'):
+            return False
+    return True
+
+
+def create_docker_btrfs_subvolume_under_root(root, btrfs_bin='/usr/bin/btrfs', check_units_inactive=None):
+    """Safely create a nested Btrfs subvolume at `root / var/lib/docker` (mode 0710).
+
+    Never follows symlinks and never removes or modifies a populated directory.
+    Re-verifies docker.service and docker.socket inactivity immediately before
+    removing an empty directory, and restores the empty directory with its saved
+    mode if `btrfs subvolume create` fails.
+    """
+    root_path = Path(root)
+    nofollow = getattr(os, 'O_NOFOLLOW', 0)
+    flags = os.O_RDONLY | os.O_DIRECTORY
+    dfd = os.open(str(root_path), flags)
+    try:
+        for part in ('var', 'lib'):
+            try:
+                next_fd = os.open(part, flags | nofollow, dir_fd=dfd)
+            except OSError as error:
+                raise OSError(error.errno, f'Refusing missing, symlink, or non-directory parent: {part}') from error
+            os.close(dfd)
+            dfd = next_fd
+        try:
+            existing = os.lstat('docker', dir_fd=dfd)
+        except FileNotFoundError:
+            existing = None
+        removed_mode = None
+        if existing is not None:
+            if stat.S_ISLNK(existing.st_mode) or not stat.S_ISDIR(existing.st_mode):
+                raise OSError(errno.ELOOP, 'Refusing symlink or non-directory at var/lib/docker')
+            if existing.st_ino == BTRFS_SUBVOL_INODE:
+                return 0
+            if check_units_inactive is not None:
+                units_inactive = check_units_inactive()
+            else:
+                try:
+                    is_live = root_path.resolve() == Path('/').resolve()
+                except OSError:
+                    is_live = False
+                units_inactive = _live_docker_units_inactive() if is_live else True
+            if not units_inactive:
+                raise OSError(errno.EBUSY, 'Refusing to remove var/lib/docker while Docker units are active or unknown')
+            saved_mode = stat.S_IMODE(existing.st_mode)
+            # Kernel-atomic rmdir fails with ENOTEMPTY if populated; never deletes data.
+            os.rmdir('docker', dir_fd=dfd)
+            removed_mode = saved_mode
+        dest = str(root_path / 'var' / 'lib' / 'docker')
+        try:
+            result = subprocess.run(
+                [btrfs_bin, 'subvolume', 'create', dest],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=INSTALL_SECONDS,
+            )
+            if result.returncode != 0:
+                detail = result.stderr.strip() or result.stdout.strip()
+                raise OSError(errno.EIO, f'btrfs subvolume create failed: {detail}')
+        except Exception:
+            if removed_mode is not None:
+                try:
+                    os.mkdir('docker', removed_mode, dir_fd=dfd)
+                    restore_fd = os.open('docker', flags | nofollow, dir_fd=dfd)
+                    try:
+                        os.fchmod(restore_fd, removed_mode)
+                    finally:
+                        os.close(restore_fd)
+                except OSError:
+                    pass
+            raise
+        subvol_fd = os.open('docker', flags | nofollow, dir_fd=dfd)
+        try:
+            os.fchmod(subvol_fd, 0o710)
+        finally:
+            os.close(subvol_fd)
+    finally:
+        os.close(dfd)
+    return 0
+
+
+def install_docker_btrfs_subvolume(machine):
+    btrfs_cmd = '/' + str(TRUSTED_BTRFS_BIN)
+    return machine.run(
+        [trusted_python_for_sudo(), str(Path(__file__).resolve()), '_create_docker_subvol',
+         str(machine.root), btrfs_cmd],
+        sudo=True, timeout=INSTALL_SECONDS)
 
 
 def install_docker_daemon_json(machine):
@@ -935,6 +1334,9 @@ def apply_agent_host(machine):
     if state['docker_installed'] and state['docker_daemon'] in ('symlink', 'not-dir', 'not-regular', 'invalid-json'):
         print(f'/etc/docker/daemon.json ({state["docker_daemon"]}) was left untouched.', file=sys.stderr)
         failed = True
+    if state.get('docker_btrfs') in ('symlink', 'not-dir'):
+        print(f'/var/lib/docker ({state["docker_btrfs"]}) was left untouched.', file=sys.stderr)
+        failed = True
     actions = privileged_actions(state)
     if actions and not mutations_allowed(machine):
         print('Agent-host commands are not run when the root is a fixture. Nothing was changed.',
@@ -968,6 +1370,9 @@ def apply_agent_host(machine):
             elif kind == 'docker-daemon':
                 print('Configuring default Docker json-file log rotation (20m x 3) in /etc/docker/daemon.json.')
                 result = install_docker_daemon_json(machine)
+            elif kind == 'docker-btrfs':
+                print('Creating nested Btrfs subvolume at /var/lib/docker (mode 0710) for Snapper exclusion.')
+                result = install_docker_btrfs_subvolume(machine)
             else:
                 print(f'Running: {quoted(command, sudo=True)}', flush=True)
                 result = machine.run(command, sudo=True, timeout=timeout)
@@ -1014,14 +1419,34 @@ def _run_write_command(args):
     return 0
 
 
+def _run_create_docker_subvol_command(args):
+    if len(args) != 2:
+        print('Usage: groundwork-agent-host _create_docker_subvol ROOT BTRFS_BIN', file=sys.stderr)
+        return 64
+    root, btrfs_bin = args
+    try:
+        return create_docker_btrfs_subvolume_under_root(Path(root), btrfs_bin=btrfs_bin)
+    except (OSError, subprocess.SubprocessError) as error:
+        print(f'Btrfs subvolume creation failed for var/lib/docker: {error}', file=sys.stderr)
+        return 1
+
+
 def main(argv=None, environ=None):
     raw_argv = list(sys.argv[1:] if argv is None else argv)
     if raw_argv and raw_argv[0] == '_write':
         return _run_write_command(raw_argv[1:])
+    if raw_argv and raw_argv[0] == '_create_docker_subvol':
+        return _run_create_docker_subvol_command(raw_argv[1:])
     parser = argparse.ArgumentParser(prog='groundwork-agent-host')
-    parser.add_argument('command', choices=('needed', 'apply'))
+    parser.add_argument('command', choices=('needed', 'apply', 'apply-user'))
     args = parser.parse_args(raw_argv)
     environ = dict(os.environ if environ is None else environ)
+    if args.command == 'apply-user':
+        try:
+            return apply_agent_slice(environ)
+        except KeyboardInterrupt:
+            print('Stopped. This agent-host step did not finish.', file=sys.stderr)
+            return 130
     allow_live = environ.get('GROUNDWORK_AGENT_HOST_APPLY') == '1' and args.command == 'apply'
     machine = machine_from(environ, allow_live=allow_live)
     if machine is REFUSED:

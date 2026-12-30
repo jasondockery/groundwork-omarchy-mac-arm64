@@ -472,6 +472,8 @@ def register(source, keyd, screen_sharing, vault, blip='0', local_inference='0',
         atomic_write(Path.home() / '.local/bin' / command, launcher, 0o755, owned=True)
     register_doctor(source)
     register_disk_tidy(source)
+    if agent_tuning_enabled(value):
+        register_agent_run(source)
 
 
 def register_doctor(source):
@@ -482,6 +484,11 @@ def register_doctor(source):
 def register_disk_tidy(source):
     """Install the groundwork-disk-tidy command (decision 0019)."""
     register_launcher('groundwork-disk-tidy', ['bash', source / 'scripts/groundwork-disk-tidy.sh'])
+
+
+def register_agent_run(source):
+    """Install the groundwork-agent-run command (decision 0028)."""
+    register_launcher('groundwork-agent-run', ['bash', source / 'scripts/groundwork-agent-run'])
 
 
 def register_launcher(name, runner):

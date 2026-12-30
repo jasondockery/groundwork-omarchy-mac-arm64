@@ -525,7 +525,7 @@ class UpdateTests(unittest.TestCase):
                      'groundwork-node-pin.py', 'groundwork-commit-guard.py',
                      'groundwork-git-credential.py',
                      'groundwork-grep-threads.py', 'groundwork-tmp.py', 'groundwork-storage.py',
-                     'groundwork-agent-host.py',
+                     'groundwork-agent-host.py', 'groundwork-agent-run',
                      'groundwork-antigravity.py', 'groundwork-rex.py'):
             (self.seed / 'scripts' / name).write_text('# fixture\n')
         dropin = self.seed / 'config'
@@ -537,6 +537,7 @@ class UpdateTests(unittest.TestCase):
         (dropin / '99-zzz-groundwork-agent-host.conf').write_text('# fixture\n')
         (dropin / '99-groundwork-usb-bdi.rules').write_text('# fixture\n')
         (dropin / '70-groundwork-nvme-scheduler.rules').write_text('# fixture\n')
+        (dropin / 'app-agents.slice').write_text('# fixture\n')
         (self.seed / 'packages/hypr/.config/hypr/passthrough.lua').write_text('-- fixture\n')
         self.commit(self.seed)
         self.command('git', '-C', str(self.seed), 'push', 'origin', 'main')

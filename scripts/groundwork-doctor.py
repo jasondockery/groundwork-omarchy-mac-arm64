@@ -55,6 +55,16 @@ Checks:
               docker.socket boot activation, and /etc/docker/daemon.json log
               rotation (decision 0027, issue #213). Skipped when
               `--without-agent-tuning` is saved in omarchy.json.
+  agent slice user ~/.config/systemd/user/app-agents.slice and
+              ~/.local/bin/groundwork-agent-run wrapper for per-agent cgroup OOM
+              isolation (decision 0028, issue #215). Skipped when
+              `--without-agent-tuning` is saved in omarchy.json or when neither
+              user systemd config nor the helper is present.
+  16 KiB ELF  bounded read-only scan of user-installed ELF64 aarch64 executables
+              under ~/.local/bin, ~/.cargo/bin, ~/.bun/bin, and
+              ~/.local/share/mise/installs/*/*/bin on 16 KiB-page kernels
+              (PAGESIZE=16384), flagging PT_LOAD segments with p_align < 0x4000
+              or misaligned (p_vaddr - p_offset) (decision 0028, issue #215).
   host health read-only warnings for kernel log floods (>10/min in the last
               10 minutes), /tmp top-level entry buildup (>100,000 entries,
               bounded scan), failed systemd --user units, unpackaged
@@ -76,6 +86,8 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
+import struct
 import subprocess
 import sys
 
@@ -117,6 +129,18 @@ SYSLOG_KERNEL_PREFIX = re.compile(r'^[A-Z][a-z]{2}\s+\d+\s+\d{2}:\d{2}:\d{2}\s+\
 KERNEL_TIMESTAMP_PREFIX = re.compile(r'^\[\s*\d+\.\d+\]\s*')
 HEX_TOKEN = re.compile(r'0x[0-9a-fA-F]+')
 INT_TOKEN = re.compile(r'\b\d+\b')
+ELF_16K_PAGE_SIZE = 16384
+ELF_16K_MAX_BINARIES = 256
+ELF_16K_MAX_PHDR_BYTES = 65536
+ELF_MAGIC = b'\x7fELF'
+ELFCLASS64 = 2
+ELFDATA2LSB = 1
+ET_EXEC = 2
+ET_DYN = 3
+EM_AARCH64 = 183
+PT_LOAD = 1
+ELF64_EHDR_STRUCT = struct.Struct('<16sHHIQQQIHHHHHH')
+ELF64_PHDR_STRUCT = struct.Struct('<IIQQQQQQ')
 
 
 def load_storage():
@@ -664,6 +688,400 @@ def git_credential_report(environ):
         return [f'The check could not run: {error}'], ''
 
 
+def agent_slice_report(environ):
+    """(problems, summary) for app-agents.slice and groundwork-agent-run, or None when skipped."""
+    if AGENT_HOST is None:
+        return None
+    if AGENT_HOST.agent_tuning_opted_out(environ):
+        return None
+    home = environ.get('HOME') or ''
+    if not home:
+        return None
+    config_base = AGENT_HOST.user_config_base(environ)
+    if config_base is None:
+        return None
+    user_systemd_dir = config_base / 'systemd' / 'user'
+    slice_path = user_systemd_dir / AGENT_HOST.AGENT_SLICE_NAME
+    runner_home_path = Path(home) / '.local' / 'bin' / 'groundwork-agent-run'
+    runner_on_path = shutil.which('groundwork-agent-run', path=environ.get('PATH', ''))
+    has_systemd_dir = not user_systemd_dir.is_symlink() and user_systemd_dir.is_dir()
+    has_slice = slice_path.exists() or slice_path.is_symlink()
+    has_runner = runner_home_path.exists() or runner_home_path.is_symlink() or bool(runner_on_path)
+    if not (has_systemd_dir or has_slice or has_runner):
+        return None
+
+    problems = []
+    slice_state = AGENT_HOST.agent_slice_state(environ)
+    if slice_state == 'bad-template':
+        problems.append('config/app-agents.slice template is missing from this checkout.')
+    elif slice_state == 'symlink':
+        problems.append(f'{slice_path} (or a parent directory) is a symlink and was left untouched.')
+    elif slice_state in ('not-dir', 'not-regular'):
+        problems.append(f'{slice_path} (or a parent directory) is not a regular file and was left untouched.')
+    elif slice_state == 'unreadable':
+        problems.append(f'{slice_path} could not be read and was left untouched.')
+    elif slice_state == 'missing':
+        problems.append(f'{slice_path} is missing. Rerun update-all or ./install.sh.')
+    elif slice_state == 'differs':
+        problems.append(f'{slice_path} differs from the Groundwork template. Rerun update-all or ./install.sh.')
+
+    runner_ok = False
+    if runner_on_path:
+        runner_ok = True
+    elif runner_home_path.is_file() and not runner_home_path.is_symlink() and os.access(runner_home_path, os.X_OK):
+        runner_ok = True
+    elif runner_home_path.exists() or runner_home_path.is_symlink():
+        problems.append(f'{runner_home_path} is not executable. Rerun update-all or ./install.sh.')
+    else:
+        problems.append(f'{runner_home_path} is missing. Rerun update-all or ./install.sh.')
+
+    if problems:
+        return (problems, '')
+    slice_note = 'app-agents.slice (user override preserved)' if slice_state == 'user-override' else 'app-agents.slice'
+    runner_note = 'groundwork-agent-run' if runner_ok else ''
+    return ([], f'{slice_note}, {runner_note}' if runner_note else slice_note)
+
+
+def _safe_subdir(base, *parts):
+    """Return base / parts only when every component exists and is a non-symlink directory."""
+    current = Path(base)
+    try:
+        st = os.lstat(current)
+    except OSError:
+        return None
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+        return None
+    for part in parts:
+        current = current / part
+        try:
+            st = os.lstat(current)
+        except OSError:
+            return None
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+            return None
+    return current
+
+
+def _elf_16k_scan_roots(home):
+    """Yield non-symlink user binary directories under `home` to inspect for 16 KiB ELF alignment."""
+    for rel in (('.local', 'bin'), ('.cargo', 'bin'), ('.bun', 'bin')):
+        directory = _safe_subdir(home, *rel)
+        if directory is not None:
+            yield directory
+    mise_installs = _safe_subdir(home, '.local', 'share', 'mise', 'installs')
+    if mise_installs is None:
+        return
+    try:
+        with os.scandir(mise_installs) as tools:
+            tool_entries = sorted(tools, key=lambda e: e.name)
+    except OSError:
+        return
+    for tool in tool_entries:
+        try:
+            if not tool.is_dir(follow_symlinks=False):
+                continue
+            with os.scandir(tool.path) as versions:
+                version_entries = sorted(versions, key=lambda e: e.name)
+        except OSError:
+            continue
+        for version in version_entries:
+            try:
+                if not version.is_dir(follow_symlinks=False):
+                    continue
+            except OSError:
+                continue
+            bin_dir = _safe_subdir(version.path, 'bin')
+            if bin_dir is not None:
+                yield bin_dir
+
+
+def _inspect_elf64_aarch64_16k(path):
+    """Inspect a regular file for ELF64 LE EM_AARCH64 PT_LOAD 16 KiB alignment.
+
+    Returns:
+      (False, None)   when the file is not an ELF64 LE EM_AARCH64 ET_EXEC/ET_DYN
+                      or cannot be read safely;
+      (True, None)    when it is a matching ELF64 aarch64 binary and all PT_LOAD
+                      segments are 16 KiB aligned;
+      (True, reason)  when a PT_LOAD segment fails the 16 KiB alignment check.
+    """
+    nofollow = getattr(os, 'O_NOFOLLOW', 0)
+    nonblock = getattr(os, 'O_NONBLOCK', 0)
+    try:
+        fd = os.open(str(path), os.O_RDONLY | nofollow | nonblock)
+    except OSError:
+        return False, None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size < ELF64_EHDR_STRUCT.size:
+            return False, None
+        header = os.pread(fd, ELF64_EHDR_STRUCT.size, 0)
+        if len(header) < ELF64_EHDR_STRUCT.size:
+            return False, None
+        (e_ident, e_type, e_machine, _e_version, _e_entry, e_phoff, _e_shoff,
+         _e_flags, _e_ehsize, e_phentsize, e_phnum, _e_shentsize, _e_shnum,
+         _e_shstrndx) = ELF64_EHDR_STRUCT.unpack(header)
+        if (e_ident[:4] != ELF_MAGIC or e_ident[4] != ELFCLASS64
+                or e_ident[5] != ELFDATA2LSB):
+            return False, None
+        if e_type not in (ET_EXEC, ET_DYN) or e_machine != EM_AARCH64:
+            return False, None
+        if e_phoff == 0 or e_phnum == 0 or e_phentsize != ELF64_PHDR_STRUCT.size:
+            return True, None
+        ph_bytes = e_phnum * e_phentsize
+        if ph_bytes > ELF_16K_MAX_PHDR_BYTES:
+            return True, None
+        if e_phoff < ELF64_EHDR_STRUCT.size or e_phoff + ph_bytes > st.st_size:
+            return True, None
+        table = os.pread(fd, ph_bytes, e_phoff)
+        if len(table) < ph_bytes:
+            return True, None
+        for idx in range(e_phnum):
+            offset = idx * e_phentsize
+            (p_type, _p_flags, p_offset, p_vaddr, _p_paddr, _p_filesz,
+             _p_memsz, p_align) = ELF64_PHDR_STRUCT.unpack_from(table, offset)
+            if p_type != PT_LOAD:
+                continue
+            if p_align > 1 and (p_align & (p_align - 1)) != 0:
+                return True, f'non-power-of-two p_align={hex(p_align)}'
+            if p_align not in (0, 1) and p_align < ELF_16K_PAGE_SIZE:
+                return True, f'p_align={hex(p_align)} (< 0x4000 for 16 KiB pages)'
+            effective_align = max(ELF_16K_PAGE_SIZE, p_align) if p_align not in (0, 1) else ELF_16K_PAGE_SIZE
+            if ((p_vaddr - p_offset) & (effective_align - 1)) != 0:
+                align_desc = f'0x{effective_align:x}' if effective_align > ELF_16K_PAGE_SIZE else '16 KiB'
+                return True, (
+                    f'(p_vaddr - p_offset) is not {align_desc} aligned '
+                    f'(p_vaddr={hex(p_vaddr)}, p_offset={hex(p_offset)}, p_align={hex(p_align)})'
+                )
+        return True, None
+    except OSError:
+        return False, None
+    finally:
+        os.close(fd)
+
+
+def elf_16k_report(environ=None, *, home=None, page_size=None, deadline=None,
+                   max_binaries=ELF_16K_MAX_BINARIES):
+    """(problems, summary) for 16 KiB ELF64 aarch64 PT_LOAD alignment, or None when skipped.
+
+    Runs only when page_size == 16384 (defaulting to os.sysconf('SC_PAGE_SIZE')).
+    Scans regular executable files under ~/.local/bin, ~/.cargo/bin, ~/.bun/bin,
+    and ~/.local/share/mise/installs/*/*/bin using os.lstat and O_NOFOLLOW,
+    bounded to `max_binaries` files and the shared `deadline`.
+    """
+    if page_size is None:
+        try:
+            page_size = os.sysconf('SC_PAGE_SIZE')
+        except (OSError, ValueError, AttributeError):
+            return None
+    if page_size != ELF_16K_PAGE_SIZE:
+        return None
+    if home is None:
+        source_env = os.environ if environ is None else environ
+        home_str = source_env.get('HOME') or ''
+        if not home_str:
+            return None
+        home_path = Path(home_str)
+    else:
+        home_path = Path(home)
+    problems = []
+    scanned = 0
+    checked_elfs = 0
+    for bin_dir in _elf_16k_scan_roots(home_path):
+        if scanned >= max_binaries:
+            break
+        if deadline is not None and deadline.remaining() <= 0.1:
+            break
+        try:
+            with os.scandir(bin_dir) as entries:
+                candidates = sorted(entries, key=lambda e: e.name)
+        except OSError:
+            continue
+        for entry in candidates:
+            if scanned >= max_binaries:
+                break
+            if deadline is not None and deadline.remaining() <= 0.1:
+                break
+            try:
+                st = entry.stat(follow_symlinks=False)
+            except OSError:
+                continue
+            if not stat.S_ISREG(st.st_mode) or (st.st_mode & 0o111) == 0:
+                continue
+            scanned += 1
+            is_elf, bad_reason = _inspect_elf64_aarch64_16k(entry.path)
+            if not is_elf:
+                continue
+            checked_elfs += 1
+            if bad_reason is not None:
+                problems.append(
+                    f'{entry.path}: ELF64 aarch64 PT_LOAD segment has {bad_reason}. '
+                    'Rebuild with -Wl,-z,max-page-size=16384 '
+                    '(and JEMALLOC_SYS_WITH_LG_PAGE=14 if using jemalloc).'
+                )
+    if problems:
+        return (problems, '')
+    if checked_elfs == 0:
+        return None
+    noun = 'binary' if checked_elfs == 1 else 'binaries'
+    return ([], f'{checked_elfs} aarch64 ELF64 {noun} checked')
+
+
+I2C_ADAPTER_RE = re.compile(r'^i2c-(\d+)$')
+DDC_ADAPTER_SCAN_LIMIT = 64
+
+
+def _read_bounded_sysfs(path, max_bytes):
+    """Read up to `max_bytes` from a regular sysfs attribute without blocking or following symlinks."""
+    nofollow = getattr(os, 'O_NOFOLLOW', 0)
+    nonblock = getattr(os, 'O_NONBLOCK', 0)
+    try:
+        fd = os.open(str(path), os.O_RDONLY | nofollow | nonblock)
+    except OSError:
+        return ''
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return ''
+        return os.read(fd, max_bytes).decode('utf-8', errors='replace')
+    except OSError:
+        return ''
+    finally:
+        os.close(fd)
+
+
+def _is_apple_drm_ddc_adapter(adapter_dir, sys_root):
+    """True when a sysfs i2c-<N> adapter belongs to Apple DCP / apple-drm display DDC."""
+    try:
+        resolved_adapter = adapter_dir.resolve()
+        if not resolved_adapter.is_relative_to(sys_root):
+            return False
+    except OSError:
+        return False
+    name = _read_bounded_sysfs(resolved_adapter / 'name', 256).strip().lower()
+    if any(token in name for token in ('apple-drm', 'apple_drm', 'apple-dcp', 'dcp')):
+        return True
+    device_dir = resolved_adapter / 'device'
+    try:
+        if device_dir.exists():
+            resolved_device = device_dir.resolve()
+            if not resolved_device.is_relative_to(sys_root):
+                return False
+            uevent = _read_bounded_sysfs(resolved_device / 'uevent', 4096).lower()
+            return any(token in uevent for token in ('driver=apple-drm', 'driver=apple-dcp', 'apple,dcp'))
+    except OSError:
+        return False
+    return False
+
+
+def _has_ddc_i2c_udev_rule(root):
+    for rel in ('etc/udev/rules.d', 'usr/lib/udev/rules.d'):
+        rules_dir = root / rel
+        if not rules_dir.is_dir():
+            continue
+        try:
+            for candidate in rules_dir.glob('*ddc*i2c*.rules'):
+                if candidate.is_file():
+                    return True
+        except OSError:
+            continue
+    return False
+
+
+def ddc_i2c_report(environ=None, *, root=None):
+    """Non-blocking advisory check for Apple DCP / apple-drm external display DDC/CI uaccess.
+
+    Returns None when no Apple DCP / apple-drm DDC I2C adapter is present, when
+    the corresponding /dev/i2c-<N> node is already user-accessible, or when a
+    *ddc*i2c*.rules udev rule is installed.
+    """
+    if root is None:
+        env = os.environ if environ is None else environ
+        root_path = remmina_system_root(env)
+        if root_path is None:
+            return None
+    else:
+        root_path = Path(root)
+    i2c_dir = root_path / 'sys' / 'bus' / 'i2c' / 'devices'
+    if not i2c_dir.is_dir():
+        return None
+    if _has_ddc_i2c_udev_rule(root_path):
+        return None
+    inaccessible = []
+    scanned = 0
+    try:
+        with os.scandir(i2c_dir) as entries:
+            ordered = sorted(entries, key=lambda e: e.name)
+    except OSError:
+        return None
+    try:
+        sys_root = (root_path / 'sys').resolve()
+    except OSError:
+        return None
+    for entry in ordered:
+        if scanned >= DDC_ADAPTER_SCAN_LIMIT:
+            break
+        match = I2C_ADAPTER_RE.match(entry.name)
+        if not match:
+            continue
+        scanned += 1
+        adapter_path = Path(entry.path)
+        if not _is_apple_drm_ddc_adapter(adapter_path, sys_root):
+            continue
+        dev_node = root_path / 'dev' / entry.name
+        if not dev_node.exists():
+            continue
+        if os.access(dev_node, os.R_OK | os.W_OK):
+            continue
+        inaccessible.append(f'/dev/{entry.name}')
+    if not inaccessible:
+        return None
+    nodes = ', '.join(inaccessible)
+    return ([], (
+        f'info: Apple external display DDC/CI adapter ({nodes}) is not user-accessible. '
+        'To enable ddcutil without root, add /etc/udev/rules.d/60-ddc-i2c.rules with '
+        'SUBSYSTEM=="i2c-dev", KERNEL=="i2c-[0-9]*", TAG+="uaccess" and reload udev.'
+    ))
+
+
+def docker_btrfs_report(environ, deadline=None):
+    """(problems, summary) for /var/lib/docker Btrfs subvolume isolation, or None when skipped."""
+    if AGENT_HOST is None or AGENT_HOST.agent_tuning_opted_out(environ):
+        return None
+    machine = AGENT_HOST.machine_from(environ)
+    if machine is None or machine is AGENT_HOST.REFUSED:
+        return None
+    machine.deadline = deadline if deadline is not None else AGENT_HOST.Deadline(AGENT_HOST.DOCTOR_SECONDS)
+    state = AGENT_HOST.docker_btrfs_state(machine)
+    if state in ('not-applicable', 'not-btrfs'):
+        return None
+    if state == 'isolated-subvolume':
+        return ([], '/var/lib/docker is a Btrfs subvolume (excluded from Snapper root snapshots)')
+    if state == 'isolated-mount':
+        return ([], '/var/lib/docker is a separate mountpoint (excluded from Snapper root snapshots)')
+    if state in ('populated-dir', 'unisolated-dir-unreadable'):
+        return ([], (
+            'info: /var/lib/docker is a plain directory on Btrfs (included in Snapper root snapshots). '
+            'Groundwork never moves populated Docker data automatically. To isolate safely: stop docker.socket '
+            'and docker.service, move /var/lib/docker aside, run `sudo btrfs subvolume create /var/lib/docker && '
+            'sudo chmod 0710 /var/lib/docker`, copy data back with `cp -a --reflink=auto`, then restart docker.socket.'
+        ))
+    if state == 'empty-dir-docker-active':
+        return ([], (
+            'info: /var/lib/docker is an empty plain directory on Btrfs while Docker is active. '
+            'Stop docker.socket and docker.service, then rerun update-all to isolate it as a Btrfs subvolume.'
+        ))
+    if state in ('absent', 'empty-dir-inactive'):
+        return ([], (
+            'info: /var/lib/docker is not yet a Btrfs subvolume. Rerun update-all or ./install.sh to create it.'
+        ))
+    if state == 'symlink':
+        return (['/var/lib/docker (or a parent directory) is a symlink and was left untouched.'], '')
+    if state == 'not-dir':
+        return (['/var/lib/docker (or /var/lib) is not a directory and was left untouched.'], '')
+    return ([], 'info: /var/lib/docker could not be inspected without root.')
+
+
 def agent_host_report(environ, brief, deadline=None):
     """(text, failed). Skipped cleanly when agent_tuning is opted out in omarchy.json."""
     if AGENT_HOST is None:
@@ -734,6 +1152,25 @@ def main(argv=None, environ=None):
     host_health = host_health_report(environ)
     if host_health is not None:
         sections.append(('Host health', *host_health))
+    agent_slice = agent_slice_report(environ)
+    if agent_slice is not None:
+        sections.append(('Agent slice', *agent_slice))
+    # Share one bounded deadline across 16 KiB ELF, storage, and agent-host
+    # probes so doctor --brief stays comfortably inside update-all's 15-second budget.
+    shared_deadline = None
+    if STORAGE is not None:
+        shared_deadline = STORAGE.Deadline(STORAGE.DOCTOR_SECONDS)
+    elif AGENT_HOST is not None:
+        shared_deadline = AGENT_HOST.Deadline(AGENT_HOST.DOCTOR_SECONDS)
+    elf_16k = elf_16k_report(environ, deadline=shared_deadline)
+    if elf_16k is not None:
+        sections.append(('16 KiB ELF alignment', *elf_16k))
+    docker_btrfs = docker_btrfs_report(environ, deadline=shared_deadline)
+    if docker_btrfs is not None:
+        sections.append(('Docker Btrfs', *docker_btrfs))
+    ddc_i2c = ddc_i2c_report(environ)
+    if ddc_i2c is not None:
+        sections.append(('External display DDC/CI', *ddc_i2c))
     status = 0
     for label, problems, summary in sections:
         if args.brief:
@@ -744,15 +1181,10 @@ def main(argv=None, environ=None):
             print(f'{label}: {len(problems)} problem{"s" if len(problems) != 1 else ""}')
             for line in problems:
                 print(f'  {line}')
+        elif summary.startswith('info: '):
+            print(f'{label}: {summary}')
         else:
             print(f'{label}: ok ({summary})')
-    # Share one bounded deadline across storage and agent-host probes so
-    # doctor --brief stays comfortably inside update-all's 15-second budget.
-    shared_deadline = None
-    if STORAGE is not None:
-        shared_deadline = STORAGE.Deadline(STORAGE.DOCTOR_SECONDS)
-    elif AGENT_HOST is not None:
-        shared_deadline = AGENT_HOST.Deadline(AGENT_HOST.DOCTOR_SECONDS)
     storage_text, storage_failed = storage_report(environ, brief=args.brief, deadline=shared_deadline)
     if storage_text:
         print(storage_text, end='')
