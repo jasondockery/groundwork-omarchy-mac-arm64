@@ -848,8 +848,9 @@ def _inspect_elf64_aarch64_16k(path):
                 return True, f'p_align={hex(p_align)} (< 0x4000 for 16 KiB pages)'
             effective_align = max(ELF_16K_PAGE_SIZE, p_align) if p_align not in (0, 1) else ELF_16K_PAGE_SIZE
             if ((p_vaddr - p_offset) & (effective_align - 1)) != 0:
+                align_desc = f'0x{effective_align:x}' if effective_align > ELF_16K_PAGE_SIZE else '16 KiB'
                 return True, (
-                    f'(p_vaddr - p_offset) is not 16 KiB aligned '
+                    f'(p_vaddr - p_offset) is not {align_desc} aligned '
                     f'(p_vaddr={hex(p_vaddr)}, p_offset={hex(p_offset)}, p_align={hex(p_align)})'
                 )
         return True, None

@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import socket
 import struct
 import subprocess
@@ -77,6 +78,12 @@ class AgentRunWrapperTests(unittest.TestCase):
         self.root = Path(self.temp.name).resolve()
         self.bin = self.root / 'bin'
         self.bin.mkdir()
+        # Hermetic PATH: only expose minimal POSIX utilities so ambient
+        # /usr/bin/systemctl or /usr/bin/systemd-run on Linux hosts never leak.
+        for tool in ('bash', 'cat', 'echo', 'env', 'printf'):
+            resolved = shutil.which(tool)
+            if resolved:
+                (self.bin / tool).symlink_to(resolved)
 
     def _stub(self, name, body):
         path = self.bin / name
@@ -85,11 +92,12 @@ class AgentRunWrapperTests(unittest.TestCase):
         return path
 
     def _run(self, args, extra_env=None):
-        env = {'PATH': f'{self.bin}:/usr/bin:/bin', 'HOME': str(self.root)}
+        env = {'PATH': str(self.bin), 'HOME': str(self.root)}
         if extra_env:
             env.update(extra_env)
+        bash = shutil.which('bash') or '/bin/bash'
         return subprocess.run(
-            ['bash', str(AGENT_RUN_SCRIPT), *args],
+            [bash, str(AGENT_RUN_SCRIPT), *args],
             env=env,
             capture_output=True,
             text=True,
@@ -393,8 +401,9 @@ class Elf16kDoctorScannerTests(unittest.TestCase):
         self.assertIn(str(p1), joined)
         self.assertIn('0x1000', joined)
         self.assertIn(str(p2), joined)
-        self.assertIn(str(p3), joined)
         self.assertIn('(p_vaddr - p_offset) is not 16 KiB aligned', joined)
+        self.assertIn(str(p3), joined)
+        self.assertIn('(p_vaddr - p_offset) is not 0x10000 aligned', joined)
         self.assertIn('-Wl,-z,max-page-size=16384', joined)
         self.assertIn('JEMALLOC_SYS_WITH_LG_PAGE=14', joined)
 
