@@ -20,11 +20,14 @@ Checked 2026-10-31 and again 2026-11-08 on Omarchy `quattro` sources. Issues #10
 |---|---|---|
 | Automatic | Removed packages | `sudo -n paccache -ruk1`, only while administrator permission is already active. The newest copy stays, so a reinstall works offline. |
 | Automatic | yay cache | `yay -Sc --aur --noconfirm`. `--aur` leaves pacman's cache alone, so it needs no administrator permission. Read in yay's `clean.go` and `pkg/settings/args.go`, 2026-11-08. |
+| Automatic | mise download cache | `mise cache clear` (download archives only; installed runtimes and shims stay) |
 | Automatic | npm cache | `npm cache clean --force`, over 3 GiB |
+| Automatic | pnpm store | `pnpm store prune` (unreferenced packages only) |
 | Automatic | Docker build cache | `docker builder prune`, for cache unused for over a week |
+| Automatic | T3 scratch | Prunes `~/.t3/scratch` entries older than 7 days with no dirty/unpushed Git work or open files |
 | Ask first | Unused Docker images | `docker image prune --all` |
 | Ask first | Trash | Empties `~/.local/share/Trash`, keeping any item that holds a Git checkout |
-| Report | Disk report | Free space with a warning under 15%, and the 10 biggest folders under `~` and `~/code` |
+| Report | Disk report | Free space with a warning under 15%, the 10 biggest folders under `~` and `~/code` (plus `~/.cache` when >= 5 GiB), read-only AI-agent footprints (`~/.t3/worktrees`, `~/.t3/scratch` with stale-entry counts, `~/.t3/logs`, `~/.claude/projects`), and read-only warnings for stray Git checkouts under `~/.cache` or `$XDG_CACHE_HOME` |
 
 **The journal limit is an override config.** `journald/50-groundwork-size.conf` sets `SystemMaxUse=1G`, the one setting that differs from upstream's default (10% of the filesystem, capped at 4 GiB), with its reason beside it. Setup installs it to `/etc/systemd/journald.conf.d/` and runs `systemctl try-restart systemd-journald`. `update-all` does the same only when administrator permission is already active, like `shellcheck` (decision 0021), so it is never the reason for a password prompt or a failed update run without a terminal. A skip prints the command.
 

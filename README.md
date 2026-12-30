@@ -143,10 +143,10 @@ not run the wizard. `groundwork-update` does not update the plugin.
 
 Next, `update-all` runs regular disk cleanup, after the update has finished and recorded its result, so it cannot change that result ([decision 0019](docs/decisions/0019-disk-cleanup.md)). The shared rules are in [groundwork-core](https://github.com/jasondockery/groundwork-core/blob/main/docs/disk-cleanup.md).
 
-- Automatic, because each tool can rebuild what goes: the yay cache, copies of removed packages with `sudo -n paccache -ruk1` while administrator permission is already active, an npm cache over 3 GiB, and Docker build cache unused for over a week.
+- Automatic, because each tool can rebuild what goes: the yay cache, copies of removed packages with `sudo -n paccache -ruk1` while administrator permission is already active, the mise download cache (`mise cache clear`, keeping installed runtimes and shims), an npm cache over 3 GiB, unreferenced pnpm store packages (`pnpm store prune`), Docker build cache unused for over a week, and stale `~/.t3/scratch` entries older than 7 days with no dirty/unpushed Git work or open files.
 - Ask first, showing sizes and defaulting to no: unused Docker images, and the Trash. Without a terminal, it prints the size and how to clear it yourself.
-- Report: free space with a warning under 15%, and the 10 biggest folders under `~` and `~/code`.
-- Never touched: `~/.t3`, `~/.aws`, `~/.ssh`, `~/.config/gh`, Docker volumes, any pnpm store (only `pnpm store prune`), and the contents of any repo checkout or its `.git`.
+- Report: free space with a warning under 15%, the 10 biggest folders under `~` and `~/code` (plus `~/.cache` when >= 5 GiB), read-only AI-agent footprints (`~/.t3/worktrees`, `~/.t3/scratch` with stale-entry counts, `~/.t3/logs`, `~/.claude/projects`), and read-only warnings for stray Git checkouts under `~/.cache` or `$XDG_CACHE_HOME`.
+- Never touched: `~/.t3` (except stale `~/.t3/scratch` entries via `t3-scratch`; threads, state, settings, logs, and worktrees stay untouched), `~/.aws`, `~/.ssh`, `~/.config/gh`, Docker volumes, any pnpm store (only `pnpm store prune`), and the contents of any repo checkout or its `.git`.
 - While test processes run, Docker and tool-cache steps stand down and say why. Docker is never started.
 
 `groundwork-disk-tidy --dry-run` shows what it would clear and changes nothing. `GROUNDWORK_SKIP_DISK_TIDY=1` skips the stage. Setup also caps the journal at 1 GiB with `journald/50-groundwork-size.conf`; `update-all` applies that only when administrator permission is already active, so it never asks for a password.
