@@ -1,0 +1,10 @@
+# Managed by Groundwork (decision 0027).
+# Use the none scheduler on external PCIe, Thunderbolt, and USB4 NVMe disks.
+# Internal Apple ANS2 NVMe (DRIVERS=="nvme-apple") is excluded with a positive
+# GOTO/LABEL guard (DRIVERS!="nvme-apple" would still match any non-nvme-apple
+# ancestor in sysfs): its 63-tag RTKit SART mailbox clamps nr_requests from
+# 1024 down to 63 under none, and omarchy-mac enforces mq-deadline +
+# nr_requests=1024 via /usr/lib/udev/rules.d/99-omarchy-mac-nvme-scheduler.rules.
+ACTION=="add|change", SUBSYSTEM=="block", ENV{DEVTYPE}=="disk", KERNEL=="nvme[0-9]*n[0-9]*", DRIVERS=="nvme-apple", GOTO="groundwork_nvme_scheduler_end"
+ACTION=="add|change", SUBSYSTEM=="block", ENV{DEVTYPE}=="disk", KERNEL=="nvme[0-9]*n[0-9]*", TEST=="queue/scheduler", ATTR{queue/scheduler}="none"
+LABEL="groundwork_nvme_scheduler_end"

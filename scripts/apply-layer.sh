@@ -8,7 +8,7 @@
 set -euo pipefail
 
 usage() {
-  echo "Usage: ./install.sh [--with-keyd|--without-keyd] [--with-screen-sharing|--without-screen-sharing] [--with-blip|--without-blip] [--with-local-inference|--without-local-inference] [--with-git-filter-repo|--without-git-filter-repo] [--with-tmp-on-disk|--without-tmp-on-disk] [--with-easyeffects|--without-easyeffects] [--with-tailscale|--without-tailscale] [--with-antigravity|--without-antigravity] [--with-rex|--without-rex] [--migrate-to-omarchy-installers] [--keep-standalone-t3]"
+  echo "Usage: ./install.sh [--with-keyd|--without-keyd] [--with-screen-sharing|--without-screen-sharing] [--with-blip|--without-blip] [--with-local-inference|--without-local-inference] [--with-git-filter-repo|--without-git-filter-repo] [--with-tmp-on-disk|--without-tmp-on-disk] [--with-easyeffects|--without-easyeffects] [--with-tailscale|--without-tailscale] [--with-antigravity|--without-antigravity] [--with-rex|--without-rex] [--with-agent-tuning|--without-agent-tuning] [--migrate-to-omarchy-installers] [--keep-standalone-t3]"
   echo "Caps Lock defaults to Escape on tap and Control while held."
   echo "Saved setup choices are reused; explicit options change those choices."
   echo "--without-keyd leaves any existing keyd configuration and service unchanged."
@@ -29,6 +29,8 @@ usage() {
   echo "--without-antigravity records that preference as off and leaves an existing install, T3 Code provider entry, and key binding alone. See docs/apps/antigravity.md."
   echo "--with-rex (the default) installs rex via Superlogical's Omarchy-aware installer, runs rex server install when systemd --user is active, installs little-arms from the omarchy repo, and seeds ~/.config/rex/init.lua when absent."
   echo "--without-rex records that preference as off and leaves an existing install, user service, and config alone. See docs/apps/rex.md."
+  echo "--with-agent-tuning (the default) applies agent-host sysctl (64 MiB / 256 MiB dirty writeback, vfs_cache_pressure=50), USB BDI 64 MiB cap, external NVMe scheduler=none (leaving Apple ANS2 nvme-apple to omarchy-mac), lazy docker.socket boot activation, and default /etc/docker/daemon.json log rotation when absent."
+  echo "--without-agent-tuning records that preference as off and leaves existing sysctl, udev, and Docker files and units alone. See docs/decisions/0027-agent-host-tuning.md."
   echo "--migrate-to-omarchy-installers moves apps installed another way to Omarchy's own installer,"
   echo "  even after an earlier no. Without it, setup asks first and updates only report."
   echo "--keep-standalone-t3 points ~/.local/bin/t3 back at the standalone t3 CLI that setup switched"
@@ -45,6 +47,7 @@ with_easyeffects=1
 with_tailscale=1
 with_antigravity=1
 with_rex=1
+with_agent_tuning=1
 antigravity_bound=0
 keyd_choice=""
 sharing_choice=""
@@ -56,6 +59,7 @@ easyeffects_choice=""
 tailscale_choice=""
 antigravity_choice=""
 rex_choice=""
+agent_tuning_choice=""
 updating=0
 update_plugins=0
 migrate_requested=0
@@ -145,6 +149,14 @@ for arg in "$@"; do
       fi
       rex_choice=$arg
       [[ $arg == --with-rex ]] && with_rex=1 || with_rex=0
+      ;;
+    --with-agent-tuning | --without-agent-tuning)
+      if [[ -n $agent_tuning_choice && $agent_tuning_choice != "$arg" ]]; then
+        echo "Choose only one of --with-agent-tuning and --without-agent-tuning." >&2
+        exit 64
+      fi
+      agent_tuning_choice=$arg
+      [[ $arg == --with-agent-tuning ]] && with_agent_tuning=1 || with_agent_tuning=0
       ;;
     --update) updating=1 ;;
     --update-plugins) update_plugins=1 ;;
@@ -306,6 +318,17 @@ if [[ -n $stored ]]; then
         ;;
     esac
   fi
+  # Only an opt-out is saved; no line means on (decision 0027).
+  if [[ -z $agent_tuning_choice ]]; then
+    case ${preferences[12]-} in
+      '') ;;
+      0) with_agent_tuning=0 ;;
+      *)
+        echo "Saved agent-host tuning choice is invalid. Preserve ~/.config/groundwork/omarchy.json and repair it before rerunning." >&2
+        exit 1
+        ;;
+    esac
+  fi
 fi
 
 # An updater installed before the Brave spec fast-forwards and then runs this
@@ -317,8 +340,8 @@ fi
 
 # Fail before installing packages or moving files when the checkout is incomplete.
 # The Bitwarden extension id and Brave policies are read from core, not a copy here.
-[[ -f "$root/keyd/default.conf" && -f "$root/packages/hypr/.config/hypr/input.lua" && -f "$root/packages/hypr/.config/hypr/passthrough.lua" && -f "$root/scripts/seed-obsidian.py" && -f "$root/scripts/groundwork-screen-share.py" && -f "$root/scripts/groundwork-syncthing.py" && -f "$root/scripts/omarchy-plugins.py" && -f "$root/scripts/groundwork-node-pin.py" && -f "$root/scripts/groundwork-commit-guard.py" && -f "$root/scripts/groundwork-git-credential.py" && -f "$root/scripts/groundwork-grep-threads.py" && -f "$root/scripts/groundwork-tmp.py" && -f "$root/scripts/groundwork-storage.py" && -f "$root/scripts/groundwork-antigravity.py" && -f "$root/scripts/groundwork-rex.py" && -f "$root/config/plocate-updatedb.service.d.conf" && -f "$root/config/groundwork-easyeffects.service" && -f "$root/config/groundwork-antigravity.lua" && -f "$root/config/rex-init.lua" && -f "$root/core/browser/brave.json" && ! -L "$root/core/browser/brave.json" ]] || {
-  echo "The checkout is incomplete: keyd config, Hyprland input override, Hyprland passthrough override, Obsidian helper, Syncthing helper, plugin helper, Node pin helper, commit guard helper, git credential helper, grep threads helper, temp storage helper, storage helper, Antigravity helper, Rex helper, plocate drop-in, EasyEffects unit, Antigravity binding, Rex default config, or Brave spec is missing." >&2
+[[ -f "$root/keyd/default.conf" && -f "$root/packages/hypr/.config/hypr/input.lua" && -f "$root/packages/hypr/.config/hypr/passthrough.lua" && -f "$root/scripts/seed-obsidian.py" && -f "$root/scripts/groundwork-screen-share.py" && -f "$root/scripts/groundwork-syncthing.py" && -f "$root/scripts/omarchy-plugins.py" && -f "$root/scripts/groundwork-node-pin.py" && -f "$root/scripts/groundwork-commit-guard.py" && -f "$root/scripts/groundwork-git-credential.py" && -f "$root/scripts/groundwork-grep-threads.py" && -f "$root/scripts/groundwork-tmp.py" && -f "$root/scripts/groundwork-storage.py" && -f "$root/scripts/groundwork-agent-host.py" && -f "$root/scripts/groundwork-antigravity.py" && -f "$root/scripts/groundwork-rex.py" && -f "$root/config/plocate-updatedb.service.d.conf" && -f "$root/config/groundwork-easyeffects.service" && -f "$root/config/groundwork-antigravity.lua" && -f "$root/config/rex-init.lua" && -f "$root/config/99-zzz-groundwork-agent-host.conf" && -f "$root/config/99-groundwork-usb-bdi.rules" && -f "$root/config/70-groundwork-nvme-scheduler.rules" && -f "$root/core/browser/brave.json" && ! -L "$root/core/browser/brave.json" ]] || {
+  echo "The checkout is incomplete: keyd config, Hyprland input override, Hyprland passthrough override, Obsidian helper, Syncthing helper, plugin helper, Node pin helper, commit guard helper, git credential helper, grep threads helper, temp storage helper, storage helper, agent-host helper, Antigravity helper, Rex helper, plocate drop-in, EasyEffects unit, Antigravity binding, Rex default config, agent-host configs, or Brave spec is missing." >&2
   exit 1
 }
 
@@ -1107,6 +1130,10 @@ privileged_changes_needed() {
   # TRIM, fstrim.timer, or the plocate drop-in still pending (decision 0023).
   # Read-only. A directory zstd level is not applied.
   if python3 "$root/scripts/groundwork-storage.py" needed; then
+    return 0
+  fi
+  # Agent-host sysctl, udev rules, or Docker lazy-socket/log-rotation defaults (decision 0027).
+  if [[ $with_agent_tuning -eq 1 ]] && python3 "$root/scripts/groundwork-agent-host.py" needed; then
     return 0
   fi
   return 1
@@ -2670,7 +2697,7 @@ register_choices() {
   python3 "$root/scripts/groundwork-update.py" register "$root" "$with_keyd" "$with_screen_sharing" \
     "${GROUNDWORK_OBSIDIAN_VAULT:-$HOME/Documents/Obsidian/my_obsidian_vault}" "$with_blip" "$with_local_inference" \
     "$declined_migrations" "$with_git_filter_repo" "$with_tmp_on_disk" "$with_easyeffects" "$with_tailscale" \
-    "$with_antigravity" "$with_rex"
+    "$with_antigravity" "$with_rex" "$with_agent_tuning"
 }
 [[ $apply_source_only -eq 0 ]] && register_choices
 saved_declines=$declined_migrations
@@ -3127,8 +3154,18 @@ if [[ $storage_status -ne 0 ]]; then
   echo "Storage defaults were not fully applied. Fix the message above, then rerun groundwork-update." >&2
   exit "$storage_status"
 fi
+# Agent-host tuning defaults (decision 0027). Idempotent. A second run prints
+# nothing when sysctl, udev, and Docker defaults are already set or preserved.
+if [[ $with_agent_tuning -eq 1 ]]; then
+  agent_host_status=0
+  GROUNDWORK_AGENT_HOST_APPLY=1 python3 "$root/scripts/groundwork-agent-host.py" apply || agent_host_status=$?
+  if [[ $agent_host_status -ne 0 ]]; then
+    echo "Agent-host tuning defaults were not fully applied. Fix the message above, then rerun groundwork-update." >&2
+    exit "$agent_host_status"
+  fi
+fi
 if [[ $updating -eq 1 ]]; then
-  echo "Groundwork settings applied. Saved keyd, screen-sharing, Blip, local inference, EasyEffects, Tailscale, and vault choices were preserved."
+  echo "Groundwork settings applied. Saved keyd, screen-sharing, Blip, local inference, EasyEffects, Tailscale, agent-tuning, and vault choices were preserved."
   exit 0
 fi
 tailscale_clause=""

@@ -560,7 +560,8 @@ class GitCredentialTests(unittest.TestCase):
              patch.object(doctor, 'remmina_report', return_value=([], 'ok')), \
              patch.object(doctor, 't3_indexeddb_report', return_value=None), \
              patch.object(doctor, 'syncthing_report', return_value=None), \
-             patch.object(doctor, 'storage_report', return_value=('', False)):
+             patch.object(doctor, 'storage_report', return_value=('', False)), \
+             patch.object(doctor, 'agent_host_report', return_value=('', False)):
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
                 status = doctor.main([], self.env)
