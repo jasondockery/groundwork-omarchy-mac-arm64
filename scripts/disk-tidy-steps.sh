@@ -14,15 +14,19 @@ dc_adapter_steps() {
   dc_step auto any pacman-versions "Pacman cache"
   dc_step auto tool pacman-uninstalled "Pacman cache for removed packages"
   dc_step auto tool yay-cache "AUR helper cache (yay)"
+  dc_step auto tool mise-cache "mise download cache"
   dc_step auto tool npm-cache "npm cache"
+  dc_step auto tool pnpm-store "pnpm store"
   dc_step auto tool docker-build-cache "Docker build cache"
+  dc_step auto any t3-scratch "T3 scratch"
   dc_step ask tool docker-images "Unused Docker images"
   dc_step ask any trash "Trash"
 }
 
-# Act on the npm the user works with, not whichever one a wrapper leaves on PATH.
+# Act on the npm and pnpm the user works with, not whichever one a wrapper leaves on PATH.
 dc_adapter_prepare() {
   dc_prefer_mise_tool npm
+  dc_prefer_mise_tool pnpm
 }
 
 # update-all holds the update lock for its whole run and stays alive through this

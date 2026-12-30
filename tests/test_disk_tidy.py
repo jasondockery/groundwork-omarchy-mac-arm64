@@ -16,6 +16,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -57,6 +58,32 @@ printf 'npm %s\n' "$*" >>"$FAKE_LOG"
 case "$1 ${2:-}" in
   "config get") printf '%s\n' "$HOME/.npm" ;;
   "cache clean") ;;
+  *) exit 99 ;;
+esac
+"""
+FAKE_MISE = r"""#!/bin/bash
+printf 'mise %s\n' "$*" >>"$FAKE_LOG"
+printf 'mise MISE_OFFLINE=%s COREPACK_ENABLE_NETWORK=%s\n' "${MISE_OFFLINE:-}" "${COREPACK_ENABLE_NETWORK:-}" >>"$FAKE_STATE/env.log"
+case "$1 ${2:-}" in
+  "which npm" | "which pnpm")
+    if [[ -f "$FAKE_STATE/mise-which-$2" ]]; then
+      cat "$FAKE_STATE/mise-which-$2"
+      exit 0
+    fi
+    exit 1
+    ;;
+  "cache path") printf '%s\n' "$HOME/.cache/mise" ;;
+  "cache clear") rm -rf "$HOME/.cache/mise/download.tar.gz" ;;
+  *) exit 99 ;;
+esac
+"""
+FAKE_PNPM = r"""#!/bin/bash
+printf 'pnpm %s\n' "$*" >>"$FAKE_LOG"
+printf 'pnpm MISE_OFFLINE=%s COREPACK_ENABLE_NETWORK=%s\n' "${MISE_OFFLINE:-}" "${COREPACK_ENABLE_NETWORK:-}" >>"$FAKE_STATE/env.log"
+[[ ! -f "$FAKE_STATE/pnpm-offline" ]] || exit 1
+case "$1 ${2:-}" in
+  "store path") printf '%s\n' "$HOME/.local/share/pnpm/store/v3" ;;
+  "store prune") rm -rf "$HOME/.local/share/pnpm/store/v3/files/unreferenced.bin" ;;
   *) exit 99 ;;
 esac
 """
@@ -106,7 +133,8 @@ class Fixture(unittest.TestCase):
             'GROUNDWORK_DISK_REPORT_DEADLINE_SECONDS': '20',
         }
         for name, body in (('sudo', FAKE_SUDO), ('paccache', FAKE_PACCACHE), ('yay', FAKE_YAY),
-                           ('npm', FAKE_NPM), ('docker', FAKE_DOCKER),
+                           ('mise', FAKE_MISE), ('npm', FAKE_NPM), ('pnpm', FAKE_PNPM),
+                           ('docker', FAKE_DOCKER),
                            ('flock', '#!/bin/bash\nexit 0\n'),
                            ('uname', '#!/bin/bash\necho Linux\n'), ('pacman', '#!/bin/bash\nexit 0\n')):
             self.tool(name, body)
@@ -119,6 +147,16 @@ class Fixture(unittest.TestCase):
         (self.state / 'paccache-output').write_text(CANDIDATES)
         self.fill(self.home / '.npm/_cacache/blob', 2048)
         self.fill(self.home / '.cache/yay/old-package/pkg.tar.zst', 64)
+        self.fill(self.home / '.cache/mise/download.tar.gz', 64)
+        self.fill(self.home / '.local/share/pnpm/store/v3/files/unreferenced.bin', 64)
+        self.fill(self.home / '.local/share/pnpm/store/v3/files/kept.bin', 16)
+        stale_dir = self.home / '.t3/scratch/old-session'
+        stale_file = stale_dir / 'tmp.txt'
+        self.fill(stale_file, 32)
+        old_ts = time.time() - (10 * 86400)
+        os.utime(stale_file, (old_ts, old_ts))
+        os.utime(stale_dir, (old_ts, old_ts))
+        self.fill(self.home / '.t3/scratch/recent-session/notes.txt', 8)
         self.fill(self.home / '.local/share/Trash/files/old.txt', 8)
 
     def tool(self, name, body):
@@ -154,15 +192,21 @@ class StepsTest(Fixture):
         self.assertIn('4 candidates, 120.50 MiB; the newest copy of each stays.', out)
         self.assertIn('Would run: sudo -n paccache -ruk1', out)
         self.assertIn('Would run: yay -Sc --aur --noconfirm', out)
+        self.assertIn('Would run: mise cache clear', out)
         self.assertIn(f'Would run: npm cache clean --force --cache {self.home}/.npm', out)
+        self.assertIn('Would run: pnpm store prune', out)
         self.assertIn('Would run: docker builder prune --all --force --filter until=168h', out)
+        self.assertIn('Would run: prune 1 stale entry(s) under ~/.t3/scratch older than 7d', out)
         self.assertIn('Would ask, then run: docker image prune --all --force', out)
         self.assertRegex(out, r'Trash: 1 item\(s\), \d+ KiB in all\.')
         self.assertIn('Disk report', out)
         for line in self.commands():
-            self.assertNotRegex(line, r' -ruk| -Sc| prune| cache clean', line)
+            self.assertNotRegex(line, r' -ruk| -Sc| prune| cache clean| cache clear', line)
         self.assertIn('paccache -duk1 --nocolor', self.commands())
         self.assertTrue((self.home / '.cache/yay/old-package/pkg.tar.zst').exists())
+        self.assertTrue((self.home / '.cache/mise/download.tar.gz').exists())
+        self.assertTrue((self.home / '.local/share/pnpm/store/v3/files/unreferenced.bin').exists())
+        self.assertTrue((self.home / '.t3/scratch/old-session/tmp.txt').exists())
 
     def test_automatic_steps_with_permission_active(self):
         (self.state / 'sudo-active').touch()
@@ -171,12 +215,22 @@ class StepsTest(Fixture):
         commands = self.commands()
         self.assertIn('sudo -n paccache -ruk1 --nocolor', commands)
         self.assertIn('yay -Sc --aur --noconfirm', commands)
+        self.assertIn('mise cache clear', commands)
         self.assertIn(f'npm cache clean --force --cache {self.home}/.npm', commands)
+        self.assertIn('pnpm store prune', commands)
         self.assertIn('docker builder prune --all --force --filter until=168h', commands)
         self.assertNotIn('docker image prune --all --force', commands)
         self.assertFalse((self.home / '.cache/yay/old-package').exists())
+        self.assertFalse((self.home / '.cache/mise/download.tar.gz').exists())
+        self.assertFalse((self.home / '.local/share/pnpm/store/v3/files/unreferenced.bin').exists())
+        self.assertTrue((self.home / '.local/share/pnpm/store/v3/files/kept.bin').exists())
+        self.assertFalse((self.home / '.t3/scratch/old-session').exists())
+        self.assertTrue((self.home / '.t3/scratch/recent-session/notes.txt').exists())
         self.assertTrue((self.home / '.local/share/Trash/files/old.txt').exists())
         self.assertRegex(result.stdout, r'AUR helper cache \(yay\): cleared\. Freed \d+')
+        self.assertRegex(result.stdout, r'mise download cache: cleared\. Freed \d+')
+        self.assertRegex(result.stdout, r'pnpm store: cleared\. Freed \d+')
+        self.assertRegex(result.stdout, r'T3 scratch: cleared\. Removed 1 entry\(s\)')
 
     def test_never_asks_for_a_password(self):
         result = self.run_core()
@@ -205,11 +259,12 @@ class StepsTest(Fixture):
         self.assertEqual([c for c in self.commands() if c.startswith('sudo')], [])
 
     def test_missing_tools_are_reported_not_errors(self):
-        for name in ('paccache', 'yay', 'docker', 'npm'):
+        for name in ('paccache', 'yay', 'mise', 'docker', 'npm', 'pnpm'):
             (self.bin / name).unlink()
         result = self.run_core()
         self.assertEqual(result.returncode, 0, result.stderr)
-        for text in ('paccache is not installed', 'yay is not installed', 'Docker is not installed', 'npm is not installed'):
+        for text in ('paccache is not installed', 'yay is not installed', 'mise is not installed',
+                     'Docker is not installed', 'npm is not installed', 'pnpm is not installed'):
             self.assertIn(text, result.stdout)
 
     def test_a_failed_yay_is_named_and_the_rest_still_runs(self):
@@ -319,14 +374,75 @@ class StepsTest(Fixture):
         result = self.run_core()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('AUR helper cache (yay): skipped because test processes are running: vitest (pid 20)', result.stdout)
-        self.assertEqual([c for c in self.commands() if re.search(r'-ruk|-Sc|prune|cache clean', c)], [])
+        self.assertIn('mise download cache: skipped because test processes are running: vitest (pid 20)', result.stdout)
+        self.assertIn('pnpm store: skipped because test processes are running: vitest (pid 20)', result.stdout)
+        self.assertEqual([c for c in self.commands() if re.search(r'-ruk|-Sc|prune|cache clean|cache clear', c)], [])
         self.assertIn('Disk report', result.stdout)
+
+    def test_prefers_mise_managed_npm_and_pnpm(self):
+        mise_npm_dir = self.root / 'mise-npm'
+        mise_npm_dir.mkdir()
+        mise_npm = mise_npm_dir / 'npm'
+        mise_npm.write_text(
+            '#!/bin/bash\n'
+            'printf "mise-npm %s\\n" "$*" >>"$FAKE_LOG"\n'
+            'case "$1 ${2:-}" in\n'
+            '  "config get") printf "%s\\n" "$HOME/.npm" ;;\n'
+            '  "cache clean") ;;\n'
+            '  *) exit 99 ;;\n'
+            'esac\n'
+        )
+        mise_npm.chmod(mise_npm.stat().st_mode | stat.S_IEXEC)
+        mise_pnpm_dir = self.root / 'mise-pnpm'
+        mise_pnpm_dir.mkdir()
+        mise_pnpm = mise_pnpm_dir / 'pnpm'
+        mise_pnpm.write_text(
+            '#!/bin/bash\n'
+            'printf "mise-pnpm %s\\n" "$*" >>"$FAKE_LOG"\n'
+            'case "$1 ${2:-}" in\n'
+            '  "store path") printf "%s\\n" "$HOME/.local/share/pnpm/store/v3" ;;\n'
+            '  "store prune") rm -rf "$HOME/.local/share/pnpm/store/v3/files/unreferenced.bin" ;;\n'
+            '  *) exit 99 ;;\n'
+            'esac\n'
+        )
+        mise_pnpm.chmod(mise_pnpm.stat().st_mode | stat.S_IEXEC)
+        (self.state / 'mise-which-npm').write_text(f'{mise_npm}\n')
+        (self.state / 'mise-which-pnpm').write_text(f'{mise_pnpm}\n')
+        result = self.run_core()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        commands = self.commands()
+        self.assertLess(commands.index('mise which npm'), commands.index('mise which pnpm'))
+        self.assertIn(f'mise-npm cache clean --force --cache {self.home}/.npm', commands)
+        self.assertNotIn(f'npm cache clean --force --cache {self.home}/.npm', commands)
+        self.assertIn('mise-pnpm store prune', commands)
+        self.assertNotIn('pnpm store prune', commands)
+
+    def test_offline_env_and_missing_or_offline_pnpm_degrade_cleanly(self):
+        result = self.run_core('--dry-run')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        env_lines = (self.state / 'env.log').read_text().splitlines()
+        self.assertIn('mise MISE_OFFLINE=1 COREPACK_ENABLE_NETWORK=0', env_lines)
+        self.assertIn('pnpm MISE_OFFLINE=1 COREPACK_ENABLE_NETWORK=0', env_lines)
+        # Missing pnpm store directory degrades cleanly to nothing.
+        shutil.rmtree(self.home / '.local/share/pnpm')
+        self.log.write_text('')
+        result = self.run_core()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('pnpm store: nothing to clear (there is no pnpm store yet).', result.stdout)
+        self.assertNotIn('pnpm store prune', self.commands())
+        # Offline/failing pnpm store path degrades cleanly without pruning.
+        (self.state / 'pnpm-offline').touch()
+        self.log.write_text('')
+        result = self.run_core()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("pnpm store: not available (pnpm's store location could not be read).", result.stdout)
+        self.assertNotIn('pnpm store prune', self.commands())
 
     def test_docker_stays_stopped(self):
         (self.state / 'docker-down').touch()
         result = self.run_core()
         self.assertIn('Docker is not running, and cleanup does not start it', result.stdout)
-        self.assertEqual([c for c in self.commands() if 'prune' in c], [])
+        self.assertEqual([c for c in self.commands() if c.startswith('docker ') and 'prune' in c], [])
 
 
 class LockTest(Fixture):
@@ -344,7 +460,8 @@ class LockTest(Fixture):
         result = self.run_core()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('skipped because another Groundwork maintenance run holds the lock', result.stdout)
-        self.assertEqual([c for c in self.commands() if re.search(r'-Sc|prune|cache clean', c)], [])
+        self.assertEqual([c for c in self.commands() if re.search(r'-Sc|prune|cache clean|cache clear', c)], [])
+        self.assertTrue((self.home / '.t3/scratch/old-session').exists())
         self.assertIn('Disk report', result.stdout)
 
     def test_update_all_already_holds_it(self):
@@ -357,14 +474,19 @@ class LockTest(Fixture):
         (self.bin / 'flock').unlink()
         result = self.run_core()
         self.assertIn('holds the lock', result.stdout)
-        self.assertEqual([c for c in self.commands() if re.search(r'-Sc|prune|cache clean', c)], [])
+        self.assertEqual([c for c in self.commands() if re.search(r'-Sc|prune|cache clean|cache clear', c)], [])
+        self.assertTrue((self.home / '.t3/scratch/old-session').exists())
 
 
 class CommandTest(Fixture):
     def test_help_and_bad_usage_run_nothing(self):
         result = self.run_command('--help')
         self.assertEqual(result.returncode, 0)
-        for text in ('--dry-run', '--report-only', 'Never touched', '15%', 'paccache -rk2'):
+        for text in ('--dry-run', '--report-only', 'Never touched', '15%', 'paccache -rk2',
+                     'mise cache clear', 'pnpm store prune', '~/.t3/scratch',
+                     'except stale ~/.t3/scratch entries via t3-scratch',
+                     '~/.cache when >= 5 GiB', '~/.t3/worktrees', '~/.t3/logs',
+                     '~/.claude/projects', 'stray Git checkouts'):
             self.assertIn(text, result.stdout)
         for args in (('--yes',), ('extra',), ('--dry-run', '--report-only')):
             self.assertEqual(self.run_command(*args).returncode, 64, args)
@@ -446,6 +568,14 @@ class UpdateStageTest(unittest.TestCase):
         self.assertLess(tidy, reports)
         self.assertIn("if scope == 'all':", finish[receipt:tidy])
 
+    def test_update_all_help_mentions_disk_tidy(self):
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            self.assertEqual(updater.main(['all', '--help']), 0)
+        out = stdout.getvalue()
+        self.assertIn('groundwork-disk-tidy', out)
+        self.assertIn('GROUNDWORK_SKIP_DISK_TIDY=1', out)
+
     def test_the_command_is_installed_and_a_foreign_one_is_kept(self):
         with tempfile.TemporaryDirectory() as temp:
             home = Path(temp).resolve()
@@ -470,9 +600,14 @@ class DocsTest(unittest.TestCase):
     def test_decision_and_readme_agree(self):
         decision = (REPO / 'docs/decisions/0019-disk-cleanup.md').read_text()
         readme = (REPO / 'README.md').read_text()
-        for text in ('groundwork-disk-tidy', 'paccache -ruk1', 'GROUNDWORK_SKIP_DISK_TIDY'):
+        for text in ('groundwork-disk-tidy', 'paccache -ruk1', 'GROUNDWORK_SKIP_DISK_TIDY',
+                     'mise cache clear', 'pnpm store prune', '~/.t3/scratch',
+                     '~/.cache` when >= 5 GiB', '~/.t3/worktrees', '~/.t3/logs',
+                     '~/.claude/projects', 'stray Git checkouts'):
             self.assertIn(text, decision)
             self.assertIn(text, readme)
+        self.assertIn('except stale `~/.t3/scratch` entries via `t3-scratch`', readme)
+        self.assertIn('except stale ~/.t3/scratch entries via t3-scratch', COMMAND.read_text())
         self.assertIn('Jason approved', decision)
         self.assertNotIn('0019-disk-cleanup-report-only', readme)
 

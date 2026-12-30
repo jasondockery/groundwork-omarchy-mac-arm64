@@ -19,19 +19,28 @@ Automatic (nothing is lost; each tool rebuilds what goes):
   Removed packages      sudo -n paccache -ruk1, only while administrator permission
                         is already active; it never asks for a password
   yay cache             yay -Sc --aur --noconfirm
+  mise download cache   mise cache clear (download archives only; runtimes stay)
   npm cache             npm cache clean --force on the path it checked, over 3 GiB
+  pnpm store            pnpm store prune (unreferenced packages only)
   Docker build cache    docker builder prune, for cache unused for over a week
+  T3 scratch            prunes ~/.t3/scratch entries older than 7 days with no
+                        dirty/unpushed Git work or open files
   omarchy update keeps two versions of each package with paccache -rk2.
 
 Ask first (shows the size; the default is no; needs a terminal):
   Unused Docker images  docker image prune --all
   Trash                 empties it, keeping any item that holds a Git checkout
 
-Report: free space with a warning under 15%, and the 10 biggest folders under ~
-and ~/code.
+Report: free space with a warning under 15%, the 10 biggest folders under ~
+and ~/code (plus ~/.cache when >= 5 GiB), read-only AI-agent footprints
+(~/.t3/worktrees, ~/.t3/scratch with stale-entry counts, ~/.t3/logs,
+~/.claude/projects), and read-only warnings for stray Git checkouts under
+~/.cache or $XDG_CACHE_HOME.
 
-Never touched: ~/.t3, ~/.aws, ~/.ssh, ~/.config/gh, Docker volumes, any pnpm store
-(only pnpm store prune), and the contents of any repo checkout or its .git.
+Never touched: ~/.t3 (except stale ~/.t3/scratch entries via t3-scratch;
+threads, state, settings, logs, and worktrees stay untouched), ~/.aws, ~/.ssh,
+~/.config/gh, Docker volumes, any pnpm store (only pnpm store prune), and the
+contents of any repo checkout or its .git.
 
 Docker and tool-cache steps stand down, and say why, while test processes run.
 Docker is never started, and a remote endpoint or builder is refused. A failed step
