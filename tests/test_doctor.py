@@ -59,6 +59,15 @@ class HostToolsTests(unittest.TestCase):
         vnc_lib = system / 'usr/lib/libvncclient.so.1'
         vnc_lib.parent.mkdir(parents=True, exist_ok=True)
         vnc_lib.write_bytes(b'\x7fELF' + bytes(16))
+        for rel, tmpl in (
+            (doctor.AGENT_HOST.SYSCTL_RELATIVE, doctor.AGENT_HOST.SYSCTL_TEMPLATE),
+            (doctor.AGENT_HOST.USB_BDI_RELATIVE, doctor.AGENT_HOST.USB_BDI_TEMPLATE),
+            (doctor.AGENT_HOST.NVME_SCHED_RELATIVE, doctor.AGENT_HOST.NVME_SCHED_TEMPLATE),
+        ):
+            dest = system / rel
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_text(tmpl.read_text(encoding='utf-8'), encoding='utf-8')
+            dest.chmod(0o644)
         test_tmp_on_disk.fake_systemctl(self.bin)
         self.environ = {
             'PATH': str(self.bin), 'HOME': str(home), 'GROUNDWORK_TESTING': '1',
@@ -111,7 +120,10 @@ class HostToolsTests(unittest.TestCase):
         storage = doctor.STORAGE
         return (f'TRIM through LUKS: {storage.TRIM_OK}\n'
                 f'Locate index: {storage.locate_ok(home)}\n'
-                f'Compression: {storage.COMPRESSION_OK}\n')
+                f'Compression: {storage.COMPRESSION_OK}\n'
+                'Agent-host sysctl: ok (dirty_background_bytes=64 MiB, dirty_bytes=256 MiB, vfs_cache_pressure=50)\n'
+                'Agent-host udev: ok (USB BDI capped at 64 MiB (strict_limit=1); external NVMe scheduler=none (Apple ANS2 nvme-apple left to omarchy-mac))\n'
+                'Agent-host Docker: ok (docker not installed; skipped)\n')
 
     def doctor(self, *args):
         output = io.StringIO()
@@ -250,7 +262,8 @@ class HostToolsTests(unittest.TestCase):
         self.assertEqual(brief.returncode, 0, brief.stderr)
         self.assertEqual(brief.stdout, 'Temp storage: groundwork-tmp.py is missing from this checkout.\n'
                                        'Rex: groundwork-rex.py is missing from this checkout.\n'
-                                       'Storage defaults: groundwork-storage.py is missing from this checkout.\n')
+                                       'Storage defaults: groundwork-storage.py is missing from this checkout.\n'
+                                       'Agent-host tuning: groundwork-agent-host.py is missing from this checkout.\n')
 
     def test_bad_usage_exits_2(self):
         result = subprocess.run([sys.executable, str(SCRIPT), '--nope'], env=self.environ,
@@ -625,7 +638,7 @@ class HostHealthTests(unittest.TestCase):
     def test_cache_git_checkouts_warns_on_stray_repos_and_ignores_allowlist(self):
         cache = Path(self.environ['XDG_CACHE_HOME'])
         # Allowlisted tool caches with .git must not warn.
-        for allowed in ('yay', 'paru', 'pre-commit', 'uv', 'pip', 'cargo', 'go'):
+        for allowed in ('yay', 'paru', 'pre-commit', 'uv', 'pip', 'cargo', 'go', 'Homebrew', 'nvim', 'tmux'):
             (cache / allowed / '.git').mkdir(parents=True)
         status, text = self.doctor()
         self.assertEqual(status, 0)

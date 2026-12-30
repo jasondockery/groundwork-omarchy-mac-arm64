@@ -49,6 +49,12 @@ Checks:
               one. A checkout without the storage helper reports that gap.
               Nothing here enables discards, starts a timer, or sets a property.
               --help and bad usage do not need either helper.
+  agent host  agent-host sysctl (64 MiB / 256 MiB dirty writeback and
+              vfs_cache_pressure=50), USB BDI 64 MiB cap and external NVMe
+              scheduler udev rules (excluding Apple ANS2 nvme-apple), lazy
+              docker.socket boot activation, and /etc/docker/daemon.json log
+              rotation (decision 0027, issue #213). Skipped when
+              `--without-agent-tuning` is saved in omarchy.json.
   host health read-only warnings for kernel log floods (>10/min in the last
               10 minutes), /tmp top-level entry buildup (>100,000 entries,
               bounded scan), failed systemd --user units, unpackaged
@@ -102,7 +108,10 @@ KERNEL_LOG_WINDOW_MINUTES = 10
 KERNEL_LOG_FLOOD_MAX_COUNT = 100
 TMP_ENTRY_WARN_THRESHOLD = 100_000
 ASAHI_FANCTL_RELPATH = Path('usr/local/bin/asahi-fanctl')
-CACHE_GIT_ALLOWLIST = frozenset({'yay', 'paru', 'pre-commit', 'uv', 'pip', 'cargo', 'go'})
+CACHE_GIT_ALLOWLIST = frozenset({
+    'yay', 'paru', 'pre-commit', 'uv', 'pip', 'cargo', 'go', 'Homebrew', 'nvim', 'tmux',
+})
+CACHE_GIT_ALLOWLIST_LOWER = frozenset(name.lower() for name in CACHE_GIT_ALLOWLIST)
 CACHE_SCAN_LIMIT = 10_000
 SYSLOG_KERNEL_PREFIX = re.compile(r'^[A-Z][a-z]{2}\s+\d+\s+\d{2}:\d{2}:\d{2}\s+\S+\s+kernel:\s*')
 KERNEL_TIMESTAMP_PREFIX = re.compile(r'^\[\s*\d+\.\d+\]\s*')
@@ -122,6 +131,20 @@ def load_storage():
 
 
 STORAGE = load_storage()
+
+
+def load_agent_host():
+    """The agent-host helper beside this script, or None when this checkout does not have it."""
+    path = Path(__file__).with_name('groundwork-agent-host.py')
+    if not path.is_file():
+        return None
+    spec = importlib.util.spec_from_file_location('groundwork_agent_host', path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+AGENT_HOST = load_agent_host()
 
 
 def ps_supports_lstart(ps, environ):
@@ -577,7 +600,7 @@ def cache_git_checkouts_check(environ, scan_limit=None):
                 scanned += 1
                 if scanned > scan_limit:
                     break
-                if entry.name.lower() in CACHE_GIT_ALLOWLIST:
+                if entry.name.lower() in CACHE_GIT_ALLOWLIST_LOWER:
                     continue
                 try:
                     if not entry.is_dir(follow_symlinks=False):
@@ -641,7 +664,28 @@ def git_credential_report(environ):
         return [f'The check could not run: {error}'], ''
 
 
-def storage_report(environ, brief):
+def agent_host_report(environ, brief, deadline=None):
+    """(text, failed). Skipped cleanly when agent_tuning is opted out in omarchy.json."""
+    if AGENT_HOST is None:
+        line = 'groundwork-agent-host.py is missing from this checkout.'
+        if brief:
+            return f'Agent-host tuning: {line}\n', True
+        return f'Agent-host tuning: 1 problem\n  {line}\n', True
+    if AGENT_HOST.agent_tuning_opted_out(environ):
+        return '', False
+    machine = AGENT_HOST.machine_from(environ)
+    if machine is None:
+        return '', False
+    if machine is AGENT_HOST.REFUSED:
+        line = 'GROUNDWORK_AGENT_HOST_ROOT, GROUNDWORK_TEST_ROOT, and INSTALL_FIXTURE are test-only. Unset them and rerun.'
+        if brief:
+            return f'Agent-host tuning: {line}\n', True
+        return f'Agent-host tuning: 1 problem\n  {line}\n', True
+    machine.deadline = deadline if deadline is not None else AGENT_HOST.Deadline(AGENT_HOST.DOCTOR_SECONDS)
+    return AGENT_HOST.format_report(AGENT_HOST.gather(machine), brief=brief)
+
+
+def storage_report(environ, brief, deadline=None):
     """(text, failed). A missing helper is a reported problem, not a traceback."""
     if STORAGE is None:
         line = 'groundwork-storage.py is missing from this checkout.'
@@ -656,7 +700,10 @@ def storage_report(environ, brief):
         if brief:
             return f'Storage defaults: {line}\n', True
         return f'Storage defaults: 1 problem\n  {line}\n', True
-    machine.deadline = STORAGE.Deadline(STORAGE.DOCTOR_SECONDS)
+    if deadline is None:
+        machine.deadline = STORAGE.Deadline(STORAGE.DOCTOR_SECONDS)
+    else:
+        machine.deadline = deadline
     return STORAGE.format_report(STORAGE.gather(machine), brief=brief)
 
 
@@ -699,10 +746,22 @@ def main(argv=None, environ=None):
                 print(f'  {line}')
         else:
             print(f'{label}: ok ({summary})')
-    storage_text, storage_failed = storage_report(environ, brief=args.brief)
+    # Share one bounded deadline across storage and agent-host probes so
+    # doctor --brief stays comfortably inside update-all's 15-second budget.
+    shared_deadline = None
+    if STORAGE is not None:
+        shared_deadline = STORAGE.Deadline(STORAGE.DOCTOR_SECONDS)
+    elif AGENT_HOST is not None:
+        shared_deadline = AGENT_HOST.Deadline(AGENT_HOST.DOCTOR_SECONDS)
+    storage_text, storage_failed = storage_report(environ, brief=args.brief, deadline=shared_deadline)
     if storage_text:
         print(storage_text, end='')
     if storage_failed and not args.brief:
+        status = 1
+    agent_host_text, agent_host_failed = agent_host_report(environ, brief=args.brief, deadline=shared_deadline)
+    if agent_host_text:
+        print(agent_host_text, end='')
+    if agent_host_failed and not args.brief:
         status = 1
     return status
 

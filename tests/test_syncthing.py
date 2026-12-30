@@ -1344,7 +1344,8 @@ class ObsidianVaultTests(SyncthingCase):
              patch.object(doctor, 't3_indexeddb_report', return_value=None), \
              patch.object(doctor, 'git_credential_report', return_value=None), \
              patch.object(doctor, 'host_health_report', return_value=None), \
-             patch.object(doctor, 'storage_report', return_value=('', False)):
+             patch.object(doctor, 'storage_report', return_value=('', False)), \
+             patch.object(doctor, 'agent_host_report', return_value=('', False)):
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
                 status = doctor.main([], env)

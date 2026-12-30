@@ -878,6 +878,16 @@ class InstallKeydTests(unittest.TestCase):
         # call to a test about something else.
         self.journal_limit_file.parent.mkdir(parents=True)
         shutil.copy(REPO / 'journald/50-groundwork-size.conf', self.journal_limit_file)
+        # Pre-seed agent-host tuning files (decision 0027) for the same reason.
+        for src_name, dst_rel in (
+            ('99-zzz-groundwork-agent-host.conf', 'etc/sysctl.d/99-zzz-groundwork-agent-host.conf'),
+            ('99-groundwork-usb-bdi.rules', 'etc/udev/rules.d/99-groundwork-usb-bdi.rules'),
+            ('70-groundwork-nvme-scheduler.rules', 'etc/udev/rules.d/70-groundwork-nvme-scheduler.rules'),
+        ):
+            dest = self.root / dst_rel
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(REPO / 'config' / src_name, dest)
+            dest.chmod(0o644)
         self.env = dict(os.environ, INSTALL_FIXTURE=str(self.root), GROUNDWORK_TEST_ROOT=str(self.root),
                         GROUNDWORK_TESTING='1',
                         HYPRLAND_INSTANCE_SIGNATURE='',

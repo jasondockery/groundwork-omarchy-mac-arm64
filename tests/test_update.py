@@ -525,6 +525,7 @@ class UpdateTests(unittest.TestCase):
                      'groundwork-node-pin.py', 'groundwork-commit-guard.py',
                      'groundwork-git-credential.py',
                      'groundwork-grep-threads.py', 'groundwork-tmp.py', 'groundwork-storage.py',
+                     'groundwork-agent-host.py',
                      'groundwork-antigravity.py', 'groundwork-rex.py'):
             (self.seed / 'scripts' / name).write_text('# fixture\n')
         dropin = self.seed / 'config'
@@ -533,6 +534,9 @@ class UpdateTests(unittest.TestCase):
         (dropin / 'groundwork-easyeffects.service').write_text('# fixture\n')
         (dropin / 'groundwork-antigravity.lua').write_text('-- fixture\n')
         (dropin / 'rex-init.lua').write_text('-- fixture\n')
+        (dropin / '99-zzz-groundwork-agent-host.conf').write_text('# fixture\n')
+        (dropin / '99-groundwork-usb-bdi.rules').write_text('# fixture\n')
+        (dropin / '70-groundwork-nvme-scheduler.rules').write_text('# fixture\n')
         (self.seed / 'packages/hypr/.config/hypr/passthrough.lua').write_text('-- fixture\n')
         self.commit(self.seed)
         self.command('git', '-C', str(self.seed), 'push', 'origin', 'main')
@@ -751,6 +755,21 @@ class UpdateTests(unittest.TestCase):
         self.assertNotIn('rex', json.loads(self.config.read_text()))
         self.assertTrue(updater.rex_enabled(updater.settings()))
         broken = dict(json.loads(self.config.read_text()), rex='no')
+        self.config.write_text(json.dumps(broken))
+        with self.assertRaises(updater.UpdateError):
+            updater.settings()
+
+    def test_agent_tuning_opt_out_is_saved_and_opting_back_in_removes_it(self):
+        # Decision 0027: only the opt-out is stored; on is the default.
+        vault = str(self.home / 'Notes')
+        updater.register(str(self.source), '0', '0', vault, '0', '0', '', '0', '1', '1', '1', '1', '1', '0')
+        saved = json.loads(self.config.read_text())
+        self.assertIs(saved['agent_tuning'], False)
+        self.assertFalse(updater.agent_tuning_enabled(updater.settings()))
+        updater.register(str(self.source), '0', '0', vault, '0', '0', '', '0', '1', '1', '1', '1', '1', '1')
+        self.assertNotIn('agent_tuning', json.loads(self.config.read_text()))
+        self.assertTrue(updater.agent_tuning_enabled(updater.settings()))
+        broken = dict(json.loads(self.config.read_text()), agent_tuning='no')
         self.config.write_text(json.dumps(broken))
         with self.assertRaises(updater.UpdateError):
             updater.settings()

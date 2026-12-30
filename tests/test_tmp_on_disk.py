@@ -413,6 +413,12 @@ class TempStorageTests(unittest.TestCase):
         write(self.system / 'usr/lib/remmina/plugins/remmina-plugin-vnc.so', 'fixture\n')
         write(self.system / 'usr/lib/libvncclient.so.1', 'fixture\n')
         write(self.home / '.config/rex/init.lua', '-- fixture\n')
+        for src_name, dst_rel in (
+            ('99-zzz-groundwork-agent-host.conf', 'etc/sysctl.d/99-zzz-groundwork-agent-host.conf'),
+            ('99-groundwork-usb-bdi.rules', 'etc/udev/rules.d/99-groundwork-usb-bdi.rules'),
+            ('70-groundwork-nvme-scheduler.rules', 'etc/udev/rules.d/70-groundwork-nvme-scheduler.rules'),
+        ):
+            write(self.system / dst_rel, (REPO / 'config' / src_name).read_text(encoding='utf-8'))
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
             status = doctor.main([], self.environ)

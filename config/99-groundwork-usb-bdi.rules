@@ -1,0 +1,6 @@
+# Managed by Groundwork (decision 0027).
+# Cap removable USB disks to 64 MiB per-BDI writeback with strict_limit=1 so
+# Linux mm/page-writeback.c enforces the cap below dirty_freerun_ceiling
+# (160 MiB) and raising global vm.dirty_bytes to 256 MiB for internal Apple
+# ANS2 NVMe cannot queue multi-second writeback stalls on slow USB sticks.
+ACTION=="add|change", SUBSYSTEM=="block", ENV{DEVTYPE}=="disk", SUBSYSTEMS=="usb", TEST=="bdi/max_bytes", ATTR{bdi/max_bytes}="67108864", TEST=="bdi/strict_limit", ATTR{bdi/strict_limit}="1"
