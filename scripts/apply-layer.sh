@@ -29,8 +29,8 @@ usage() {
   echo "--without-antigravity records that preference as off and leaves an existing install, T3 Code provider entry, and key binding alone. See docs/apps/antigravity.md."
   echo "--with-rex (the default) installs rex via Superlogical's Omarchy-aware installer, runs rex server install when systemd --user is active, installs little-arms from the omarchy repo, and seeds ~/.config/rex/init.lua when absent."
   echo "--without-rex records that preference as off and leaves an existing install, user service, and config alone. See docs/apps/rex.md."
-  echo "--with-agent-tuning (the default) applies agent-host sysctl (64 MiB / 256 MiB dirty writeback, vfs_cache_pressure=50), USB BDI 64 MiB cap, external NVMe scheduler=none (leaving Apple ANS2 nvme-apple to omarchy-mac), lazy docker.socket boot activation, and default /etc/docker/daemon.json log rotation when absent."
-  echo "--without-agent-tuning records that preference as off and leaves existing sysctl, udev, and Docker files and units alone. See docs/decisions/0027-agent-host-tuning.md."
+  echo "--with-agent-tuning (the default) applies agent-host sysctl (64 MiB / 256 MiB dirty writeback, vfs_cache_pressure=50), USB BDI 64 MiB cap, external NVMe scheduler=none (leaving Apple ANS2 nvme-apple to omarchy-mac), lazy docker.socket boot activation, default /etc/docker/daemon.json log rotation when absent, and user app-agents.slice / groundwork-agent-run OOM isolation."
+  echo "--without-agent-tuning records that preference as off and leaves existing sysctl, udev, Docker, and app-agents.slice files and units alone. See docs/decisions/0027-agent-host-tuning.md and docs/decisions/0028-agent-slice-and-16k-elf-diagnostics.md."
   echo "--migrate-to-omarchy-installers moves apps installed another way to Omarchy's own installer,"
   echo "  even after an earlier no. Without it, setup asks first and updates only report."
   echo "--keep-standalone-t3 points ~/.local/bin/t3 back at the standalone t3 CLI that setup switched"
@@ -340,8 +340,8 @@ fi
 
 # Fail before installing packages or moving files when the checkout is incomplete.
 # The Bitwarden extension id and Brave policies are read from core, not a copy here.
-[[ -f "$root/keyd/default.conf" && -f "$root/packages/hypr/.config/hypr/input.lua" && -f "$root/packages/hypr/.config/hypr/passthrough.lua" && -f "$root/scripts/seed-obsidian.py" && -f "$root/scripts/groundwork-screen-share.py" && -f "$root/scripts/groundwork-syncthing.py" && -f "$root/scripts/omarchy-plugins.py" && -f "$root/scripts/groundwork-node-pin.py" && -f "$root/scripts/groundwork-commit-guard.py" && -f "$root/scripts/groundwork-git-credential.py" && -f "$root/scripts/groundwork-grep-threads.py" && -f "$root/scripts/groundwork-tmp.py" && -f "$root/scripts/groundwork-storage.py" && -f "$root/scripts/groundwork-agent-host.py" && -f "$root/scripts/groundwork-antigravity.py" && -f "$root/scripts/groundwork-rex.py" && -f "$root/config/plocate-updatedb.service.d.conf" && -f "$root/config/groundwork-easyeffects.service" && -f "$root/config/groundwork-antigravity.lua" && -f "$root/config/rex-init.lua" && -f "$root/config/99-zzz-groundwork-agent-host.conf" && -f "$root/config/99-groundwork-usb-bdi.rules" && -f "$root/config/70-groundwork-nvme-scheduler.rules" && -f "$root/core/browser/brave.json" && ! -L "$root/core/browser/brave.json" ]] || {
-  echo "The checkout is incomplete: keyd config, Hyprland input override, Hyprland passthrough override, Obsidian helper, Syncthing helper, plugin helper, Node pin helper, commit guard helper, git credential helper, grep threads helper, temp storage helper, storage helper, agent-host helper, Antigravity helper, Rex helper, plocate drop-in, EasyEffects unit, Antigravity binding, Rex default config, agent-host configs, or Brave spec is missing." >&2
+[[ -f "$root/keyd/default.conf" && -f "$root/packages/hypr/.config/hypr/input.lua" && -f "$root/packages/hypr/.config/hypr/passthrough.lua" && -f "$root/scripts/seed-obsidian.py" && -f "$root/scripts/groundwork-screen-share.py" && -f "$root/scripts/groundwork-syncthing.py" && -f "$root/scripts/omarchy-plugins.py" && -f "$root/scripts/groundwork-node-pin.py" && -f "$root/scripts/groundwork-commit-guard.py" && -f "$root/scripts/groundwork-git-credential.py" && -f "$root/scripts/groundwork-grep-threads.py" && -f "$root/scripts/groundwork-tmp.py" && -f "$root/scripts/groundwork-storage.py" && -f "$root/scripts/groundwork-agent-host.py" && -f "$root/scripts/groundwork-agent-run" && -f "$root/scripts/groundwork-antigravity.py" && -f "$root/scripts/groundwork-rex.py" && -f "$root/config/plocate-updatedb.service.d.conf" && -f "$root/config/groundwork-easyeffects.service" && -f "$root/config/groundwork-antigravity.lua" && -f "$root/config/rex-init.lua" && -f "$root/config/99-zzz-groundwork-agent-host.conf" && -f "$root/config/99-groundwork-usb-bdi.rules" && -f "$root/config/70-groundwork-nvme-scheduler.rules" && -f "$root/config/app-agents.slice" && -f "$root/core/browser/brave.json" && ! -L "$root/core/browser/brave.json" ]] || {
+  echo "The checkout is incomplete: keyd config, Hyprland input override, Hyprland passthrough override, Obsidian helper, Syncthing helper, plugin helper, Node pin helper, commit guard helper, git credential helper, grep threads helper, temp storage helper, storage helper, agent-host helper, agent-run wrapper, Antigravity helper, Rex helper, plocate drop-in, EasyEffects unit, Antigravity binding, Rex default config, agent-host configs, app-agents.slice, or Brave spec is missing." >&2
   exit 1
 }
 
@@ -3154,9 +3154,16 @@ if [[ $storage_status -ne 0 ]]; then
   echo "Storage defaults were not fully applied. Fix the message above, then rerun groundwork-update." >&2
   exit "$storage_status"
 fi
-# Agent-host tuning defaults (decision 0027). Idempotent. A second run prints
-# nothing when sysctl, udev, and Docker defaults are already set or preserved.
+# Agent-host tuning defaults (decisions 0027 and 0028). Idempotent. A second run
+# prints nothing when sysctl, udev, Docker, and app-agents.slice defaults are
+# already set or preserved.
 if [[ $with_agent_tuning -eq 1 ]]; then
+  agent_slice_status=0
+  python3 "$root/scripts/groundwork-agent-host.py" apply-user || agent_slice_status=$?
+  if [[ $agent_slice_status -ne 0 ]]; then
+    echo "User app-agents.slice was not applied. Fix the message above, then rerun groundwork-update." >&2
+    exit "$agent_slice_status"
+  fi
   agent_host_status=0
   GROUNDWORK_AGENT_HOST_APPLY=1 python3 "$root/scripts/groundwork-agent-host.py" apply || agent_host_status=$?
   if [[ $agent_host_status -ne 0 ]]; then

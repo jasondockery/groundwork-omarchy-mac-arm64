@@ -1,0 +1,16 @@
+# Managed by groundwork-omarchy-mac-arm64 (decision 0028).
+[Unit]
+Description=Groundwork AI agent and background build workload slice
+Before=slices.target
+
+[Slice]
+MemoryAccounting=yes
+CPUAccounting=yes
+IOAccounting=yes
+CPUWeight=50
+IOWeight=50
+MemoryHigh=75%
+MemoryMax=85%
+MemorySwapMax=50%
+ManagedOOMMemoryPressure=kill
+ManagedOOMMemoryPressureLimit=60%

@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Run a command inside the user app-agents.slice cgroup (decision 0028).
+# Falls back to direct exec when systemd-run or the user systemd manager is
+# unavailable.
+
+usage() {
+  cat <<'EOF'
+Usage: groundwork-agent-run [--check] [--help] [--] COMMAND [ARGS...]
+
+Run COMMAND inside the user systemd slice app-agents.slice via systemd-run
+so runaway agent, build, or test workers are OOM-reaped inside app-agents.slice
+without taking down the desktop session or parent IDE. Falls back cleanly to
+direct exec when systemd-run or the systemd --user bus is unavailable.
+
+Options:
+  --check      Report whether app-agents.slice isolation is active and exit 0
+               when available or 1 when direct exec fallback would be used.
+  -h, --help   Show this help text and exit 0.
+  --           End options; everything that follows is COMMAND [ARGS...].
+EOF
+}
+
+user_systemd_reachable() {
+  if command -v systemctl >/dev/null 2>&1; then
+    systemctl --user show-environment >/dev/null 2>&1
+    return $?
+  fi
+  [[ -n "${XDG_RUNTIME_DIR:-}" && -S "${XDG_RUNTIME_DIR}/systemd/private" ]]
+}
+
+check_only=0
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    --check)
+      check_only=1
+      shift
+      ;;
+    --)
+      shift
+      break
+      ;;
+    -*)
+      echo "groundwork-agent-run: unknown option: $1" >&2
+      usage >&2
+      exit 2
+      ;;
+    *)
+      break
+      ;;
+  esac
+done
+
+if [[ $check_only -eq 1 ]]; then
+  if command -v systemd-run >/dev/null 2>&1 && user_systemd_reachable; then
+    echo "app-agents.slice: active (systemd-run --user --scope --quiet --collect --expand-environment=no --slice=app-agents.slice)"
+    exit 0
+  fi
+  echo "app-agents.slice: unavailable (falling back to direct exec)"
+  exit 1
+fi
+
+if [[ $# -eq 0 ]]; then
+  echo "groundwork-agent-run: missing command" >&2
+  usage >&2
+  exit 2
+fi
+
+if command -v systemd-run >/dev/null 2>&1 && user_systemd_reachable; then
+  exec systemd-run --user --scope --quiet --collect --expand-environment=no --slice=app-agents.slice -- "$@"
+fi
+
+exec "$@"
